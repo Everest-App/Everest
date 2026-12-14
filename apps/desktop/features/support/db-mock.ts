@@ -5,6 +5,9 @@ import * as path from 'path';
 
 let testDb: Database | null = null;
 
+/** Handlers registered through the mocked ipcMain, keyed by channel. */
+export const ipcHandlers: Record<string, (...args: any[]) => any> = {};
+
 export async function initTestDb() {
     const SQL = await initSqlJs();
     testDb = new SQL.Database();
@@ -39,7 +42,13 @@ const originalRequire = Module.prototype.require;
                 getPath: () => '', 
                 getAppPath: () => process.cwd(), 
                 on: () => {} 
-            } 
+            },
+            ipcMain: {
+                handle: (channel: string, handler: (...args: any[]) => any) => {
+                    ipcHandlers[channel] = handler;
+                }
+            },
+            BrowserWindow: { getAllWindows: () => [] }
         };
     }
     

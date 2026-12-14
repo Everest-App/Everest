@@ -51,7 +51,7 @@ interface TabStore {
     setActiveTab: (id: string) => void;
 
     // Deep Interface: Centralized tab & request mutation engine
-    updateActiveTab: (patch: Partial<Omit<Tab, 'id' | 'request'>>) => void;
+    updateActiveTab: (patch: Partial<Omit<Tab, 'id' | 'request'>>, tabId?: string) => void;
     updateActiveRequest: (patch: Partial<RequestConfig> | ((prev: RequestConfig) => Partial<RequestConfig>)) => void;
 
     // Convenience delegates wrapping updateActiveRequest
@@ -68,9 +68,11 @@ interface TabStore {
     updatePreRequestScript: (script: string) => void;
     updateTestScript: (script: string) => void;
 
-    setLoading: (loading: boolean) => void;
-    setResponse: (response: ResponseData | null) => void;
-    setScriptResults: (scriptResults: { preRequest?: ScriptResult; test?: ScriptResult } | undefined) => void;
+    // Request results arrive asynchronously, so callers name the tab that sent the
+    // request. Without tabId these target the active tab.
+    setLoading: (loading: boolean, tabId?: string) => void;
+    setResponse: (response: ResponseData | null, tabId?: string) => void;
+    setScriptResults: (scriptResults: { preRequest?: ScriptResult; test?: ScriptResult } | undefined, tabId?: string) => void;
 
     loadRequest: (request: RequestConfig, name?: string, collectionId?: string, itemId?: string) => void;
     markAsSaved: (tabId: string, collectionId: string, itemId: string) => void;
@@ -110,10 +112,10 @@ export const useTabStore = create<TabStore>((set, get) => {
 
         // ── Deep Core Mutation Engine ──
 
-        updateActiveTab: (patch) => {
+        updateActiveTab: (patch, tabId) => {
             set((state) => ({
                 tabs: state.tabs.map((t) =>
-                    t.id === state.activeTabId ? { ...t, ...patch } : t
+                    t.id === (tabId ?? state.activeTabId) ? { ...t, ...patch } : t
                 ),
             }));
         },
@@ -225,11 +227,11 @@ export const useTabStore = create<TabStore>((set, get) => {
 
         updateTestScript: (script) => get().updateActiveRequest({ testScript: script }),
 
-        setLoading: (loading) => get().updateActiveTab({ loading }),
+        setLoading: (loading, tabId) => get().updateActiveTab({ loading }, tabId),
 
-        setResponse: (response) => get().updateActiveTab({ response }),
+        setResponse: (response, tabId) => get().updateActiveTab({ response }, tabId),
 
-        setScriptResults: (scriptResults) => get().updateActiveTab({ scriptResults }),
+        setScriptResults: (scriptResults, tabId) => get().updateActiveTab({ scriptResults }, tabId),
 
         loadRequest: (request, name, collectionId, itemId) => {
             const { tabs } = get();

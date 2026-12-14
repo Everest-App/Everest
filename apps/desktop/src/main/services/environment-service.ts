@@ -64,6 +64,13 @@ export function getGlobalVariables(): Variable[] {
     return JSON.parse(result[0].values[0][0] as string);
 }
 
+/** Enabled global variables as a key/value scope for variable resolution. */
+export function getGlobalScope(): Record<string, string> {
+    return Object.fromEntries(
+        getGlobalVariables().filter(v => v.enabled && v.key).map(v => [v.key, v.value])
+    );
+}
+
 export function setGlobalVariables(vars: Variable[]): void {
     const db = getDb();
     db.run('UPDATE global_variables SET variables_json = ? WHERE id = 1', [JSON.stringify(vars)]);

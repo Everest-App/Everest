@@ -161,7 +161,15 @@ export function searchCollections(collections: Collection[], query: string): Mat
 }
 
 // ─── Build Tree (reusable) ──────────────────────────────────────
-export function buildTree(items: CollectionItem[]): CollectionItem[] {
+/** List every item in depth-first order. Accepts a tree or an already flat list. */
+export function flattenItems(items: CollectionItem[]): CollectionItem[] {
+    return items.flatMap(item => [item, ...flattenItems(item.children || [])]);
+}
+
+/** Build the item tree. Accepts a tree or a flat list linked by parentId. */
+export function buildTree(input: CollectionItem[]): CollectionItem[] {
+    // A flat list may still carry children, which would list those items twice
+    const items = [...new Map(flattenItems(input).map(i => [i.id, i])).values()];
     const map = new Map<string, CollectionItem>();
     const roots: CollectionItem[] = [];
     for (const item of items) map.set(item.id, { ...item, children: [] });

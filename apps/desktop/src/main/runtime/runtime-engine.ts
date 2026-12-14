@@ -189,7 +189,7 @@ export class RuntimeEngine {
             response,
             error: requestError ? String(requestError) : undefined,
             testResults: assertions,
-            passed: failed === 0,
+            passed: failed === 0 && !requestError,
             duration: timing.totalMs,
             testSummary: {
                 total: assertions.length,

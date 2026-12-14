@@ -55,43 +55,47 @@ export function UrlBar({ onCodeGen, onImportCurl, onNavigateToVariable }: UrlBar
     const handleSend = async () => {
         if (!request.url || loading) return;
 
-        setLoading(true);
-        setResponse(null);
-        setScriptResults(undefined);
+        // The user can switch tabs while this is in flight
+        const tabId = activeTab.id;
+        setLoading(true, tabId);
+        setResponse(null, tabId);
+        setScriptResults(undefined, tabId);
 
         try {
             const envStore = useEnvironmentStore.getState();
             const result = await window.api.sendRequest(request, envStore.activeEnvironmentId || undefined);
-            setResponse(result.response);
+            setResponse(result.response, tabId);
             setScriptResults({
                 preRequest: result.preRequestResult,
                 test: result.testResult,
-            });
+            }, tabId);
             fetchHistory();
         } catch (error: any) {
             // If the request was cancelled by the user, just clear the UI silently
-            if (error.message?.includes('cancelled') || error.message?.includes('cancel')) {
-                setResponse(null);
+            if (error.message?.includes('Request cancelled')) {
+                setResponse(null, tabId);
             } else {
+                // Drop the prefix Electron adds to errors crossing IPC
+                const message = (error.message || 'Error').replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
                 setResponse({
                     status: 0,
-                    statusText: error.message || 'Error',
+                    statusText: message,
                     headers: {},
-                    body: JSON.stringify({ error: error.message }, null, 2),
+                    body: JSON.stringify({ error: message }, null, 2),
                     size: 0,
                     time: 0,
                     contentType: 'application/json',
-                });
+                }, tabId);
             }
         } finally {
-            setLoading(false);
+            setLoading(false, tabId);
         }
     };
 
 
     const handleCancel = async () => {
         try {
-            await window.api.cancelRequest();
+            await window.api.cancelRequest(request.id);
         } catch {
             // Best effort — request may have already completed
         }

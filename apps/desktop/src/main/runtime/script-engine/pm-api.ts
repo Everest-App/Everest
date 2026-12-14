@@ -17,8 +17,8 @@ export class PmApiBuilder {
         private context: RuntimeScriptContext,
         private sendRequestHandler: (req: any, cb?: (err: any, res: any) => void) => any
     ) {
-        // Initialize resolver with the passed scopes
-        this.resolver = new VariableResolver(context.scopes);
+        // Work on a copy: the sandbox detects mutations by comparing against context.scopes
+        this.resolver = new VariableResolver(new VariableResolver(context.scopes).getScopes());
     }
 
     public getAssertions() {
@@ -54,6 +54,35 @@ export class PmApiBuilder {
                 requestName: this.context.info.requestName,
                 requestId: this.context.info.requestId
             },
+
+            // Testing
+            test: (name: string, fn: () => void) => {
+                const startTime = performance.now();
+                try {
+                    fn();
+                    this.assertions.push({
+                        name,
+                        passed: true,
+                        durationMs: performance.now() - startTime
+                    });
+                } catch (err: any) {
+                    this.assertions.push({
+                        name,
+                        passed: false,
+                        error: err.message || String(err),
+                        stack: err.stack,
+                        durationMs: performance.now() - startTime
+                    });
+                }
+            },
+            expect: (value: any) => createExpectChain(value, this.assertions),
+
+            // Scope APIs
+            variables: this.createScopeApi('local', true), // reads cascade, writes local
+            environment: this.createScopeApi('environment'),
+            collectionVariables: this.createScopeApi('collection'),
+            globals: this.createScopeApi('global'),
+            iterationData: this.createReadOnlyScopeApi('data'),
 
             // Execution Control
             execution: {
@@ -103,6 +132,7 @@ export class PmApiBuilder {
         // pm.response (only available in test scripts)
         if (this.context.response) {
             const res = this.context.response;
+            const assertions = this.assertions;
             let jsonBody: any = undefined;
             let jsonParsed = false;
             
@@ -125,8 +155,8 @@ export class PmApiBuilder {
                     return jsonBody;
                 },
                 to: {
-                    get be() { return createExpectChain(pm.response, pm.assertions).to.be; },
-                    get have() { return createExpectChain(pm.response, pm.assertions).to.have; }
+                    get be() { return createExpectChain(pm.response, assertions).to.be; },
+                    get have() { return createExpectChain(pm.response, assertions).to.have; }
                 }
             };
         }

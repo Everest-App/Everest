@@ -123,20 +123,18 @@ export function deleteCollection(id: string): void {
 }
 
 export function duplicateCollection(id: string): Collection {
+    const db = getDb();
     const original = getAllCollections().find(c => c.id === id);
     if (!original) throw new Error(`Collection ${id} not found`);
 
     const newCollection = createCollection(`${original.name} (Copy)`, original.description, original.preRequestScript, original.testScript);
 
-    // Deep-copy items with new IDs
-    const idMap = new Map<string, string>();
+    db.run('UPDATE collections SET variables_json = ? WHERE id = ?', [JSON.stringify(original.variables), newCollection.id]);
 
+    // Deep-copy items; addCollectionItem assigns the new IDs
     function copyItems(items: CollectionItem[], newParentId: string | null) {
         for (const item of items) {
-            const newId = uuidv4();
-            idMap.set(item.id, newId);
-
-            addCollectionItem(newCollection.id, newParentId, {
+            const copy = addCollectionItem(newCollection.id, newParentId, {
                 name: item.name,
                 type: item.type,
                 parentId: newParentId,
@@ -146,19 +144,17 @@ export function duplicateCollection(id: string): Collection {
             });
 
             if (item.children && item.children.length > 0) {
-                // Use the newly created item's ID (last inserted)
-                copyItems(item.children, newId);
+                copyItems(item.children, copy.id);
             }
         }
     }
 
-    // Build tree from flat items, then copy
-    const tree = buildItemTree(original.items);
-    copyItems(tree, null);
+    copyItems(original.items, null);
 
     return {
         ...newCollection,
-        items: getCollectionItems(newCollection.id),
+        variables: original.variables,
+        items: buildItemTree(getCollectionItems(newCollection.id)),
     };
 }
 

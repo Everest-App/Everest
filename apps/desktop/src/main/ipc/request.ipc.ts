@@ -3,6 +3,7 @@ import { IPC_CHANNELS } from '@everest/core';
 import { RequestConfig, SendRequestResult } from '@everest/core';
 import { saveToHistory } from '../services/history-service';
 import { getItemWithAncestors } from '../services/collection-service';
+import { getGlobalScope } from '../services/environment-service';
 import { RuntimeEngine } from '../runtime/runtime-engine';
 import { RequestExecutor } from '../runtime/request-executor';
 import { RuntimeVariableResolver } from '../runtime/variable-resolver';
@@ -11,13 +12,16 @@ import { EnvironmentManager } from '../runtime/environment-manager';
 import { CollectionVariableManager } from '../runtime/collection-variable-manager';
 import { IterationDataManager } from '../runtime/iteration-data-manager';
 
-// ── Single shared executor so REQUEST_CANCEL can abort the in-flight request ──
-// A new RequestExecutor is NOT created per-request; this one is reused and injected
-// into RuntimeEngine so abort() always targets the actual in-flight axios call.
 const sharedExecutor = new RequestExecutor();
+
+// In-flight requests keyed by request ID. Tabs can send concurrently, so
+// REQUEST_CANCEL must abort the request it names and leave the others running.
+const inFlight = new Map<string, AbortController>();
 
 export function registerRequestHandlers(): void {
     ipcMain.handle(IPC_CHANNELS.REQUEST_SEND, async (_event, config: RequestConfig, environmentId?: string, collectionItemId?: string): Promise<SendRequestResult> => {
+        const controller = new AbortController();
+        inFlight.set(config.id, controller);
         try {
             // Find the collection item and ancestor scripts if applicable
             let item: any = { id: `item-${Date.now()}`, name: config.url, request: config };
@@ -44,7 +48,7 @@ export function registerRequestHandlers(): void {
             const envManager = new EnvironmentManager(environmentId || null, true);
             const colManager = new CollectionVariableManager(collectionId || '', true);
             const iterManager = new IterationDataManager();
-            const varResolver = new RuntimeVariableResolver(envManager, colManager, iterManager);
+            const varResolver = new RuntimeVariableResolver(envManager, colManager, iterManager, getGlobalScope());
             const testResultEngine = new TestResultEngine();
             const engine = new RuntimeEngine(varResolver, testResultEngine, sharedExecutor);
 
@@ -53,6 +57,7 @@ export function registerRequestHandlers(): void {
                 iteration: 0,
                 iterationCount: 1,
                 cookieJar: createEphemeralCookieJar(),
+                abortSignal: controller.signal,
                 collectionPreRequest: collectionPreReq,
                 folderPreRequest: folderPreReq,
                 collectionTest: collectionTest,
@@ -63,10 +68,13 @@ export function registerRequestHandlers(): void {
             await envManager.flushToDatabase();
             await colManager.flushToDatabase();
 
-            // Save to history (skip if request was cancelled — response will be undefined)
-            if (result.response) {
-                saveToHistory(result.request, result.response);
+            // The engine records transport failures instead of throwing. Surface them,
+            // otherwise the UI receives an empty result and shows nothing.
+            if (!result.response) {
+                throw new Error((result.error || 'No response received').replace(/^Error: /, ''));
             }
+
+            saveToHistory(result.request, result.response);
 
             return {
                 response: result.response as any,
@@ -77,12 +85,18 @@ export function registerRequestHandlers(): void {
             // Re-throw so the renderer can handle cancelled vs real errors
             console.error('[IPC] Request error:', error.message);
             throw error;
+        } finally {
+            if (inFlight.get(config.id) === controller) inFlight.delete(config.id);
         }
     });
 
-    // Cancel the currently in-flight single request
-    ipcMain.handle(IPC_CHANNELS.REQUEST_CANCEL, async () => {
-        sharedExecutor.abort();
+    // Cancel one in-flight request, or all of them when no ID is given
+    ipcMain.handle(IPC_CHANNELS.REQUEST_CANCEL, async (_event, requestId?: string) => {
+        if (requestId) {
+            inFlight.get(requestId)?.abort();
+        } else {
+            for (const controller of inFlight.values()) controller.abort();
+        }
     });
 }
 

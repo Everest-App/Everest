@@ -14,8 +14,8 @@ import {
 const api: ElectronAPI = {
   sendRequest: (config: RequestConfig, environmentId?: string): Promise<SendRequestResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.REQUEST_SEND, config, environmentId),
-  cancelRequest: (): Promise<void> =>
-    ipcRenderer.invoke(IPC_CHANNELS.REQUEST_CANCEL),
+  cancelRequest: (requestId?: string): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.REQUEST_CANCEL, requestId),
   getHistory: (): Promise<HistoryEntry[]> =>
     ipcRenderer.invoke(IPC_CHANNELS.HISTORY_GET_ALL),
   searchHistory: (query: string): Promise<HistoryEntry[]> =>
