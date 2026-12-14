@@ -67,6 +67,7 @@ interface TabStore {
     updateAuth: (auth: RequestConfig['auth']) => void;
     updatePreRequestScript: (script: string) => void;
     updateTestScript: (script: string) => void;
+    updateVerifyTls: (verifyTls: boolean) => void;
 
     // Request results arrive asynchronously, so callers name the tab that sent the
     // request. Without tabId these target the active tab.
@@ -226,6 +227,8 @@ export const useTabStore = create<TabStore>((set, get) => {
         updatePreRequestScript: (script) => get().updateActiveRequest({ preRequestScript: script }),
 
         updateTestScript: (script) => get().updateActiveRequest({ testScript: script }),
+
+        updateVerifyTls: (verifyTls) => get().updateActiveRequest({ verifyTls }),
 
         setLoading: (loading, tabId) => get().updateActiveTab({ loading }, tabId),
 

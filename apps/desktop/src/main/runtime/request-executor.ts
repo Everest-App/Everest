@@ -12,10 +12,20 @@ export interface ExecutorOptions {
     signal?: AbortSignal;
 }
 
+const CERTIFICATE_ERROR_CODES = new Set([
+    'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'CERT_UNTRUSTED', 'CERT_REJECTED', 'CERT_SIGNATURE_FAILURE',
+    'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'INVALID_CA', 'HOSTNAME_MISMATCH',
+    'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+const isCertificateError = (code: unknown) => CERTIFICATE_ERROR_CODES.has(String(code));
+
 export class RequestExecutor {
     // Shared agents to avoid creating new ones per request (prevents socket leaks)
     private static httpAgent = new http.Agent({ keepAlive: true, maxSockets: 10, maxFreeSockets: 5 });
-    private static httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 10, maxFreeSockets: 5, rejectUnauthorized: false });
+    private static httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 10, maxFreeSockets: 5 });
+    // Separate pool, so a verified request never reuses an unverified connection
+    private static insecureHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 10, maxFreeSockets: 5, rejectUnauthorized: false });
 
     // Active abort controller for the current request (single-request mode)
     private currentAbortController: AbortController | null = null;
@@ -37,6 +47,7 @@ export class RequestExecutor {
     public static destroyAgents(): void {
         RequestExecutor.httpAgent.destroy();
         RequestExecutor.httpsAgent.destroy();
+        RequestExecutor.insecureHttpsAgent.destroy();
     }
 
     public async execute(config: RequestConfig, options: ExecutorOptions = {}): Promise<ResponseData> {
@@ -134,7 +145,7 @@ export class RequestExecutor {
             ],
             // Reuse shared agents (prevents socket leaks from per-request Agent creation)
             httpAgent: RequestExecutor.httpAgent,
-            httpsAgent: RequestExecutor.httpsAgent,
+            httpsAgent: config.verifyTls === false ? RequestExecutor.insecureHttpsAgent : RequestExecutor.httpsAgent,
         };
 
         try {
@@ -176,6 +187,11 @@ export class RequestExecutor {
             let errorMessage = error.message;
             if (error.code === 'ECONNABORTED') {
                 errorMessage = `Request timed out after ${options.timeoutMs}ms`;
+            } else if (isCertificateError(error.code)) {
+                // Node appends advice about its own command line flags after a semicolon
+                const reason = error.message.replace(/; if the root CA is installed locally.*$/s, '');
+                errorMessage = `The server's TLS certificate is not trusted: ${reason} (${error.code}). `
+                    + 'If you trust this server, turn off certificate verification in the request Settings tab.';
             } else if (error.response) {
                  // It returned a response but our validateStatus rejected it (if we changed it)
             } else if (error.request) {

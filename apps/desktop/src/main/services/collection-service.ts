@@ -115,6 +115,11 @@ export function updateCollection(id: string, name: string, description?: string)
     markDirty();
 }
 
+export function setCollectionVariables(id: string, variables: Variable[]): void {
+    getDb().run('UPDATE collections SET variables_json = ?, updated_at = ? WHERE id = ?', [JSON.stringify(variables), Date.now(), id]);
+    markDirty();
+}
+
 export function deleteCollection(id: string): void {
     const db = getDb();
     db.run('DELETE FROM collection_items WHERE collection_id = ?', [id]);
@@ -123,13 +128,12 @@ export function deleteCollection(id: string): void {
 }
 
 export function duplicateCollection(id: string): Collection {
-    const db = getDb();
     const original = getAllCollections().find(c => c.id === id);
     if (!original) throw new Error(`Collection ${id} not found`);
 
     const newCollection = createCollection(`${original.name} (Copy)`, original.description, original.preRequestScript, original.testScript);
 
-    db.run('UPDATE collections SET variables_json = ? WHERE id = ?', [JSON.stringify(original.variables), newCollection.id]);
+    setCollectionVariables(newCollection.id, original.variables ?? []);
 
     // Deep-copy items; addCollectionItem assigns the new IDs
     function copyItems(items: CollectionItem[], newParentId: string | null) {

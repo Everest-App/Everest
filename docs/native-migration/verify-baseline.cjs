@@ -118,11 +118,11 @@ async function run() {
       // Electron retains scripts; this is NOT Native's required ignore-and-warn behavior.
       assert.match(collection.preRequestScript, /AUDIT_SCRIPT_MUST_NOT_RUN/);
     });
-    await check('KNOWN GAP: Postman collection auth and variables are dropped', () => {
+    await check('Postman import keeps collection auth and variables', () => {
       const imported = importData(read('postman-collection.json'), 'postman-v2.1');
       const collection = getCollectionById(imported.collection.id);
-      assert.deepEqual(collection.variables, []);
-      assert.equal(collection.items[0].children[0].request.auth.type, 'none');
+      assert.deepEqual(collection.variables.map(v => [v.key, v.value]), [['collectionValue', 'preserve-me']]);
+      assert.deepEqual(collection.items[0].children[0].request.auth, { type: 'bearer', bearer: { token: 'synthetic-token' } });
     });
     await check('Postman export keeps nested requests from service tree', () => {
       const collection = getCollectionById('audit-col');
