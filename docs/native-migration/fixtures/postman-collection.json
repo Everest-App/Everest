@@ -1,0 +1,27 @@
+{
+  "info": { "name": "Synthetic compatibility collection", "description": "No user data", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "variable": [{ "key": "collectionValue", "value": "preserve-me" }],
+  "x-everest-audit": { "unknownMetadata": "preserve-or-report" },
+  "event": [
+    { "listen": "prerequest", "script": { "exec": ["throw new Error('AUDIT_SCRIPT_MUST_NOT_RUN');"] } },
+    { "listen": "test", "script": { "exec": ["throw new Error('AUDIT_SCRIPT_MUST_NOT_RUN');"] } }
+  ],
+  "item": [{
+    "name": "Folder", "event": [
+      { "listen": "prerequest", "script": { "exec": ["throw new Error('AUDIT_SCRIPT_MUST_NOT_RUN');"] } },
+      { "listen": "test", "script": { "exec": ["throw new Error('AUDIT_SCRIPT_MUST_NOT_RUN');"] } }
+    ],
+    "item": [{
+      "name": "Unicode request", "event": [
+        { "listen": "prerequest", "script": { "exec": ["throw new Error('AUDIT_SCRIPT_MUST_NOT_RUN');"] } },
+        { "listen": "test", "script": { "exec": ["throw new Error('AUDIT_SCRIPT_MUST_NOT_RUN');"] } }
+      ],
+      "request": {
+        "method": "POST", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "synthetic-token", "type": "string" }] },
+        "header": [{ "key": "X-Audit", "value": "yes" }, { "key": "X-Disabled", "value": "no", "disabled": true }],
+        "url": { "raw": "{{base}}/items?tag=one&tag=two", "query": [{ "key": "tag", "value": "one" }, { "key": "tag", "value": "two" }] },
+        "body": { "mode": "raw", "raw": "{\"message\":\"سلام\",\"id\":\"{{workitemid}}\"}", "options": { "raw": { "language": "json" } } }
+      }
+    }]
+  }]
+}

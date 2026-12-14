@@ -1,0 +1,16 @@
+{
+  "architecture": "aarch64",
+  "bytes": 52428800,
+  "contains_persian": true,
+  "file_fixture": true,
+  "frames_before_capture": 76,
+  "http_status": null,
+  "native_menu_created": true,
+  "native_window": true,
+  "os": "macos",
+  "rendered_rows": 15,
+  "renderer": "wgpu",
+  "scope": "automated window/data-path smoke only; keyboard, accessibility, IME and Windows remain unverified",
+  "tail_matches": 1,
+  "tail_visible": true
+}
