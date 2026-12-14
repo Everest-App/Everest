@@ -1,9 +1,9 @@
 name: Build & Release Everest
 
+# Publishes installers. Runs only for version tags or when started by hand;
+# pushes to main are covered by ci.yml.
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -12,8 +12,12 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build (${{ matrix.os_name }})
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -95,6 +99,10 @@ jobs:
           VERSION=$(node -p "require('./apps/desktop/package.json').version")
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             TAG_NAME="${{ github.ref_name }}"
+            if [[ "$TAG_NAME" != "v${VERSION}" ]]; then
+              echo "::error::Tag ${TAG_NAME} does not match package version ${VERSION}"
+              exit 1
+            fi
           else
             TAG_NAME="v${VERSION}"
           fi
