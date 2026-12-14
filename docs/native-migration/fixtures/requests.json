@@ -1,0 +1,17 @@
+{
+  "urlCases": [
+    { "id": "duplicate", "url": "https://example.test/items?a=old", "params": [{ "id": "p1", "key": "a", "value": "new", "enabled": true }], "expected": "https://example.test/items?a=new" },
+    { "id": "repeated", "url": "https://example.test/items", "params": [{ "id": "p1", "key": "tag", "value": "one", "enabled": true }, { "id": "p2", "key": "tag", "value": "two", "enabled": true }], "expected": "https://example.test/items?tag=one&tag=two" },
+    { "id": "unicode", "url": "https://example.test/items", "params": [{ "id": "p1", "key": "q", "value": "سلام & test", "enabled": true }], "expected": "https://example.test/items?q=%D8%B3%D9%84%D8%A7%D9%85%20%26%20test" },
+    { "id": "disabled", "url": "https://example.test/items", "params": [{ "id": "p1", "key": "off", "value": "hidden", "enabled": false }], "expected": "https://example.test/items" }
+  ],
+  "curl": "curl -X POST 'https://example.test/items?tag=one&tag=two' -H 'Content-Type: application/json' --data-raw '{\"message\":\"سلام\"}'",
+  "scopes": {
+    "local": { "priority": "local" },
+    "data": { "priority": "data", "workitemid": "1001" },
+    "environment": { "priority": "environment", "host": "example.test", "base": "https://{{host}}" },
+    "collection": { "priority": "collection" },
+    "global": { "priority": "global" }
+  },
+  "interpolation": { "input": "{{base}}/work-items/{{workitemid}}?p={{priority}}&missing={{unknown}}", "expected": "https://example.test/work-items/1001?p=local&missing={{unknown}}" }
+}

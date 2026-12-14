@@ -1,0 +1,15 @@
+{
+  "cancel": true,
+  "http_200": true,
+  "http_404": true,
+  "logical_size": [
+    960.0,
+    640.0
+  ],
+  "panel_sizes_applied": true,
+  "scope": "Real native window; programmatic existing UI commands. Mouse, keyboard, clipboard and file dialogs are not certified.",
+  "search": true,
+  "tab_open_close": true,
+  "theme": "light",
+  "window_resize": true
+}

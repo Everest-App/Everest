@@ -1,0 +1,11 @@
+{
+  "name": "Synthetic environment",
+  "values": [
+    { "key": "base", "value": "https://example.test", "enabled": true },
+    { "key": "token", "value": "synthetic-secret", "type": "secret", "enabled": true },
+    { "key": "disabled", "value": "retained", "enabled": false },
+    { "key": "zero", "value": 0, "enabled": true },
+    { "key": "false", "value": false, "enabled": true },
+    { "key": "unicode", "value": "سلام", "enabled": true }
+  ]
+}
