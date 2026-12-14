@@ -1,6 +1,8 @@
 import { useEffect, useCallback } from 'react';
 import { useTabStore } from '../store/tab-store';
 import { useCollectionStore } from '../store/collection-store';
+import { flattenItems } from '../utils/search-utils';
+
 export function useKeyboardShortcuts(onSaveRequested?: () => void) {
     const { addTab, tabs, activeTabId } = useTabStore();
     const { collections, updateItem, fetchCollections } = useCollectionStore();
@@ -20,7 +22,7 @@ export function useKeyboardShortcuts(onSaveRequested?: () => void) {
                     const { collectionId, itemId } = activeTab.savedToCollection;
                     const collection = collections.find(c => c.id === collectionId);
                     if (collection) {
-                        const itemToUpdate = collection.items.find(i => i.id === itemId);
+                        const itemToUpdate = flattenItems(collection.items).find(i => i.id === itemId);
                         if (itemToUpdate && itemToUpdate.type === 'request') {
                             await updateItem({
                                 ...itemToUpdate,

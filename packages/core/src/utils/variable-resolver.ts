@@ -72,7 +72,7 @@ export class VariableResolver {
 
         let result = input;
         let depth = 0;
-        const regex = /\{\{([\w.-]+)\}\}/g;
+        const regex = /\{\{(\$?[\w.-]+)\}\}/g;
 
         while (depth < maxDepth) {
             let hasReplacements = false;

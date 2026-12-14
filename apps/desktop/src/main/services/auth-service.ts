@@ -27,13 +27,14 @@ export function applyAuth(
             break;
 
         case 'api-key':
-            if (auth.apiKey?.key && auth.apiKey.value) {
+            if (auth.apiKey?.key) {
+                const value = auth.apiKey.value || '';
                 if (auth.apiKey.addTo === 'header') {
-                    headers[auth.apiKey.key] = auth.apiKey.value;
+                    headers[auth.apiKey.key] = value;
                 } else {
                     // Add to query string
                     const separator = url.includes('?') ? '&' : '?';
-                    url = `${url}${separator}${encodeURIComponent(auth.apiKey.key)}=${encodeURIComponent(auth.apiKey.value)}`;
+                    url = `${url}${separator}${encodeURIComponent(auth.apiKey.key)}=${encodeURIComponent(value)}`;
                 }
             }
             break;

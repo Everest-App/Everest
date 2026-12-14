@@ -387,7 +387,7 @@ export interface MockRequestLog {
 export interface ElectronAPI {
     // Request
     sendRequest: (config: RequestConfig, environmentId?: string) => Promise<SendRequestResult>;
-    cancelRequest: () => Promise<void>;
+    cancelRequest: (requestId?: string) => Promise<void>;
     // History
     getHistory: () => Promise<HistoryEntry[]>;
     searchHistory: (query: string) => Promise<HistoryEntry[]>;

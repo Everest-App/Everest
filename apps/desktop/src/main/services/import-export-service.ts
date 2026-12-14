@@ -56,7 +56,7 @@ function importPostmanEnv(content: string): ImportResult {
     const variables: Variable[] = data.values.map((v: any) => ({
         id: uuidv4(),
         key: v.key || '',
-        value: typeof v.value === 'string' ? v.value : String(v.value || ''),
+        value: String(v.value ?? ''),
         enabled: v.enabled !== false, // default to true
         secret: v.type === 'secret',
     }));
@@ -473,17 +473,12 @@ export function exportCollection(collection: Collection, format: ExportFormat): 
 }
 
 function exportPostmanV2(collection: Collection): string {
-    function buildItems(items: CollectionItem[], allItems: CollectionItem[]): any[] {
-        const roots = items.filter(i => i.parentId === null);
-        return roots.map(item => buildPostmanItem(item, allItems));
-    }
-
-    function buildPostmanItem(item: CollectionItem, allItems: CollectionItem[]): any {
+    // collection.items is the tree returned by collection-service
+    function buildPostmanItem(item: CollectionItem): any {
         if (item.type === 'folder') {
-            const children = allItems.filter(i => i.parentId === item.id);
             const folderObj: any = {
                 name: item.name,
-                item: children.map(c => buildPostmanItem(c, allItems)),
+                item: (item.children || []).map(buildPostmanItem),
             };
             // Add folder-level scripts
             const folderEvents = buildPostmanEvents(item.preRequestScript, item.testScript);
@@ -538,7 +533,7 @@ function exportPostmanV2(collection: Collection): string {
             description: collection.description || '',
             schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
         },
-        item: buildItems(collection.items, collection.items),
+        item: collection.items.map(buildPostmanItem),
     };
 
     // Add collection-level scripts

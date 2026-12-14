@@ -16,14 +16,22 @@ export function getDb(): SqlJsDatabase {
 }
 
 /**
+ * Write to a temporary file, then rename over the database. A crash during a
+ * direct write would leave a truncated file and lose all user data.
+ */
+function writeDatabaseFile(): void {
+    const tmpPath = `${dbPath}.tmp`;
+    fs.writeFileSync(tmpPath, Buffer.from(db.export()));
+    fs.renameSync(tmpPath, dbPath);
+}
+
+/**
  * Save the in-memory database to disk immediately.
  * Called by services after data mutations.
  */
 export function saveDatabase(): void {
     if (db) {
-        const data = db.export();
-        const buffer = Buffer.from(data);
-        fs.writeFileSync(dbPath, buffer);
+        writeDatabaseFile();
         isDirty = false;
     }
 }
@@ -57,9 +65,7 @@ export function closeDatabase(): void {
     }
     // Force a final save regardless of dirty flag
     if (db) {
-        const data = db.export();
-        const buffer = Buffer.from(data);
-        fs.writeFileSync(dbPath, buffer);
+        writeDatabaseFile();
         db.close();
     }
 }

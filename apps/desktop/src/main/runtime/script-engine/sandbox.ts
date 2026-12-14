@@ -119,12 +119,13 @@ export class ScriptSandbox {
         } catch (error: any) {
             const endTime = performance.now();
             
-            // Even on error, we might have partial assertions and console logs
+            // Even on error, we might have partial assertions, console logs and variable changes
             return {
                 success: false,
                 error: error.message || String(error),
                 assertions: pmBuilder.getAssertions(),
                 consoleOutput: consoleCapture.getEntries(),
+                mutations: this.calculateMutations(context.scopes, pmBuilder.getMutatedScopes()),
                 executionTimeMs: endTime - startTime
             };
         }

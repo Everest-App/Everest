@@ -16,6 +16,7 @@ import { EnvironmentManager } from './environment-manager';
 import { CollectionVariableManager } from './collection-variable-manager';
 import { IterationDataManager } from './iteration-data-manager';
 import { TestResultEngine } from './test-result-engine';
+import { getGlobalScope } from '../services/environment-service';
 
 export interface RunnerHooks {
     onProgress?: (status: RunnerStatus) => void;
@@ -64,7 +65,8 @@ export class CollectionRunner extends EventEmitter {
         this.variableResolver = new RuntimeVariableResolver(
             this.environmentManager,
             this.collectionVariableManager,
-            this.iterationDataManager
+            this.iterationDataManager,
+            getGlobalScope()
         );
 
         this.testResultEngine = new TestResultEngine();

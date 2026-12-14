@@ -5,6 +5,7 @@ import { useCollectionStore } from '../../store/collection-store';
 import { useEnvironmentStore } from '../../store/environment-store';
 import { RunnerItemResult, parseCsv } from '@everest/core';
 import { generateJSONReport, generateTextReport, downloadReport } from '../../utils/runner-report';
+import { flattenItems } from '../../utils/search-utils';
 import { JsonTreeViewer } from '../response/JsonTreeViewer';
 import { SaveToFolderModal } from '../collections/SaveToFolderModal';
 import { SFIcon } from '../common/SFIcon';
@@ -410,7 +411,7 @@ export function RunnerPanel({ onClose }: { onClose: () => void }) {
                             {/* Folder selector — show folders in the selected collection */}
                             {config.collectionId && (() => {
                                 const selectedCol = collections.find(c => c.id === config.collectionId);
-                                const folders = selectedCol?.items.filter(i => i.type === 'folder') || [];
+                                const folders = flattenItems(selectedCol?.items || []).filter(i => i.type === 'folder');
                                 if (folders.length === 0) return null;
                                 return (
                                     <div className="runner-config-field">

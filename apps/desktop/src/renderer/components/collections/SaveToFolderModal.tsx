@@ -2,7 +2,7 @@ import React, { useState, useMemo, useCallback } from 'react';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useCollectionStore } from '../../store/collection-store';
 import { RequestConfig, ResponseData, CollectionItem } from '@everest/core';
-import { buildTree } from '../../utils/search-utils';
+import { buildTree, flattenItems } from '../../utils/search-utils';
 import { SFIcon } from '../common/SFIcon';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -68,7 +68,7 @@ export function SaveToFolderModal({ request, response, requestName, onClose, onS
             // but let's just find it since we know the new request ID.
             const store = useCollectionStore.getState();
             const col = store.collections.find(c => c.id === selectedCollectionId);
-            const createdItem = col?.items.find(i => i.request?.id === newItemId);
+            const createdItem = flattenItems(col?.items || []).find(i => i.request?.id === newItemId);
             
             if (onSaved) {
                 onSaved(selectedCollectionId, createdItem?.id);

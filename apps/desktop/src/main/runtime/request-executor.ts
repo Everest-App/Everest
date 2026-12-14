@@ -1,6 +1,7 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { RequestConfig, ResponseData, CookieJar } from '@everest/core';
 import { buildFinalUrl } from '../utils/url-builder';
+import { applyAuth } from '../services/auth-service';
 import * as http from 'http';
 import * as https from 'https';
 
@@ -39,7 +40,7 @@ export class RequestExecutor {
     }
 
     public async execute(config: RequestConfig, options: ExecutorOptions = {}): Promise<ResponseData> {
-        const url = buildFinalUrl(config);
+        let url = buildFinalUrl(config);
         const method = config.method;
 
         // Build headers
@@ -51,16 +52,7 @@ export class RequestExecutor {
         }
 
         // Apply Auth
-        if (config.auth.type === 'bearer' && config.auth.bearer?.token) {
-            headers['Authorization'] = `Bearer ${config.auth.bearer.token}`;
-        } else if (config.auth.type === 'basic' && config.auth.basic?.username) {
-            const up = `${config.auth.basic.username}:${config.auth.basic.password || ''}`;
-            headers['Authorization'] = `Basic ${Buffer.from(up).toString('base64')}`;
-        } else if (config.auth.type === 'api-key' && config.auth.apiKey?.key) {
-            if (config.auth.apiKey.addTo === 'header') {
-                headers[config.auth.apiKey.key] = config.auth.apiKey.value || '';
-            }
-        }
+        url = applyAuth(config.auth, headers, url);
 
         // Append cookies from Jar
         if (options.cookieJar) {
@@ -87,13 +79,17 @@ export class RequestExecutor {
             } else if (config.body.type === 'raw' && config.body.raw) {
                 data = config.body.raw;
             } else if (config.body.type === 'form-data' && config.body.formData) {
-                // Not perfectly supported without FormData polyfill in node, but using URLSearchParams as simple shim for text
-                // Advanced form-data requires form-data package
-                const params = new URLSearchParams();
+                // Text fields only; file fields are not supported yet.
+                const form = new FormData();
                 for (const f of config.body.formData.filter(f => f.enabled && f.key)) {
-                    params.append(f.key, f.value);
+                    form.append(f.key, f.value);
                 }
-                data = params;
+                data = form;
+                // The boundary is generated with the body, so a user-supplied
+                // multipart Content-Type would describe a body that does not exist.
+                for (const name of Object.keys(headers)) {
+                    if (name.toLowerCase() === 'content-type') delete headers[name];
+                }
             } else if (config.body.type === 'x-www-form-urlencoded' && config.body.urlencoded) {
                 headers['Content-Type'] = headers['Content-Type'] || 'application/x-www-form-urlencoded';
                 const params = new URLSearchParams();
@@ -114,7 +110,9 @@ export class RequestExecutor {
         this.currentAbortController = localController;
 
         // If caller passed an external signal (e.g. from CollectionRunner), forward it
-        if (options.signal) {
+        if (options.signal?.aborted) {
+            localController.abort();
+        } else if (options.signal) {
             options.signal.addEventListener('abort', () => localController.abort(), { once: true });
         }
 
