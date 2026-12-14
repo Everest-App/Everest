@@ -20,6 +20,7 @@
     "package:win": "npm run build && npm run package:win -w apps/desktop",
     "package:linux": "npm run build && npm run package:linux -w apps/desktop",
     "lint": "npm run lint -w apps/desktop",
+    "test": "npm test -w apps/desktop",
     "release:patch": "node scripts/release.mjs patch",
     "release:minor": "node scripts/release.mjs minor",
     "release:major": "node scripts/release.mjs major",
