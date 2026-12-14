@@ -125,13 +125,12 @@ export class CollectionRunner extends EventEmitter {
                     }
 
                     // Handle pm.execution.setNextRequest flow control
-                    const nextReqTarget = result.testScriptResult?.mutations?.local?.find(m => m.key === '__setNextRequest')?.value 
-                                       || result.preRequestResult?.mutations?.local?.find(m => m.key === '__setNextRequest')?.value;
+                    const nextReqTarget = result.nextRequest;
 
-                    if (nextReqTarget === null || nextReqTarget === '') {
-                        // setNextRequest(null) -> stop collection run after this request
-                        break;
-                    } else if (typeof nextReqTarget === 'string' && nextReqTarget.trim()) {
+                    if (nextReqTarget === null) {
+                        // setNextRequest(null) -> end this iteration after this request
+                        this.currentItemIndex = this.executionItems.length;
+                    } else if (nextReqTarget) {
                         // O(1) lookup: find index of requested next item by ID or Name
                         const targetIndex = this.executionItems.findIndex(
                             e => e.item.id === nextReqTarget || e.item.name.toLowerCase() === nextReqTarget.toLowerCase()

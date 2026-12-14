@@ -9,6 +9,7 @@ import { wsDisconnect } from './services/websocket-service';
 import { sseDisconnect } from './services/sse-service';
 import { mockStop } from './services/mock-service';
 import { cancelAllRuns } from './services/runner-service';
+import { trustSystemCertificates } from './utils/system-certificates';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -99,6 +100,8 @@ if (!fs.existsSync(migrationFlagPath)) {
 }
 
 app.whenReady().then(async () => {
+    trustSystemCertificates();
+
     // Initialize database (async for sql.js WASM init)
     await initDatabase();
 

@@ -1,5 +1,6 @@
 import { randomUUID as uuidv4 } from 'crypto';
 import {
+    AuthConfig,
     Collection,
     CollectionItem,
     RequestConfig,
@@ -10,7 +11,8 @@ import {
     Environment,
     Variable,
 } from '@everest/core';
-import { createCollection, addCollectionItem } from './collection-service';
+import { createCollection, addCollectionItem, setCollectionVariables } from './collection-service';
+import { fromPostmanAuth, toPostmanAuth } from './postman-auth';
 import { createEnvironment, updateEnvironment } from './environment-service';
 import { extractScriptsFromEvents, buildPostmanEvents } from '@everest/core';
 
@@ -53,19 +55,24 @@ function importPostmanEnv(content: string): ImportResult {
     // createEnvironment will insert right away and return Environment object with a new ID
     const env = createEnvironment(envName);
 
-    const variables: Variable[] = data.values.map((v: any) => ({
-        id: uuidv4(),
-        key: v.key || '',
-        value: String(v.value ?? ''),
-        enabled: v.enabled !== false, // default to true
-        secret: v.type === 'secret',
-    }));
+    const variables: Variable[] = data.values.map(toVariable);
 
     // Update with variables
     env.variables = variables;
     updateEnvironment(env);
 
     return { success: true, environment: env };
+}
+
+/** Environments mark an inactive variable with `enabled: false`, collections with `disabled: true`. */
+function toVariable(v: any): Variable {
+    return {
+        id: uuidv4(),
+        key: v.key || '',
+        value: String(v.value ?? ''),
+        enabled: v.enabled !== false && !v.disabled,
+        secret: v.type === 'secret',
+    };
 }
 
 // ─── Postman v2.1 Import ─────────────────────────────────────────
@@ -87,8 +94,20 @@ function importPostmanV2(content: string, customName?: string): ImportResult {
         collectionScripts.testScript
     );
 
-    function processItems(items: any[], parentId: string | null) {
+    const variables: Variable[] = (data.variable || []).map(toVariable);
+    setCollectionVariables(collection.id, variables);
+
+    const warnings: string[] = [];
+    const warnAt = (path: string) => (message: string) => { warnings.push(`${path}: ${message}`); };
+
+    // Everest has no "inherit" auth type, so each request gets a copy of the auth it would inherit
+    function resolveAuth(source: any, inherited: AuthConfig, path: string): AuthConfig {
+        return source.auth?.type ? fromPostmanAuth(source.auth, warnAt(path)) : inherited;
+    }
+
+    function processItems(items: any[], parentId: string | null, inheritedAuth: AuthConfig, parentPath: string) {
         for (const item of items) {
+            const path = parentPath + (item.name || 'Unnamed');
             if (item.item && Array.isArray(item.item)) {
                 // It's a folder — extract folder-level scripts
                 const folderScripts = extractScriptsFromEvents(item.event);
@@ -99,10 +118,10 @@ function importPostmanV2(content: string, customName?: string): ImportResult {
                     preRequestScript: folderScripts.preRequestScript,
                     testScript: folderScripts.testScript,
                 });
-                processItems(item.item, folder.id);
+                processItems(item.item, folder.id, resolveAuth(item, inheritedAuth, path), `${path} / `);
             } else if (item.request) {
                 // It's a request — extract request-level scripts
-                const req = convertPostmanRequest(item);
+                const req = convertPostmanRequest(item, resolveAuth(item.request, inheritedAuth, path), warnAt(path));
                 addCollectionItem(collection.id, parentId, {
                     name: item.name || 'Request',
                     type: 'request',
@@ -113,12 +132,16 @@ function importPostmanV2(content: string, customName?: string): ImportResult {
         }
     }
 
-    processItems(data.item, null);
+    processItems(data.item, null, resolveAuth(data, { type: 'none' }, 'Collection'), '');
 
-    return { success: true, collection };
+    return {
+        success: true,
+        collection: { ...collection, variables },
+        warnings: warnings.length > 0 ? warnings : undefined,
+    };
 }
 
-function convertPostmanRequest(item: any): RequestConfig {
+function convertPostmanRequest(item: any, auth: AuthConfig, warn: (message: string) => void): RequestConfig {
     const req = item.request;
     let url = typeof req.url === 'string' ? req.url : (req.url?.raw || '');
     const method = (req.method || 'GET').toUpperCase();
@@ -175,12 +198,15 @@ function convertPostmanRequest(item: any): RequestConfig {
                 break;
             case 'formdata':
                 bodyType = 'form-data';
-                formData = (req.body.formdata || []).map((f: any) => ({
-                    id: uuidv4(),
-                    key: f.key || '',
-                    value: f.value || '',
-                    enabled: !f.disabled,
-                }));
+                formData = (req.body.formdata || []).map((f: any) => {
+                    if (f.type === 'file') warn(`file field "${f.key}" was disabled because file uploads are not supported`);
+                    return {
+                        id: uuidv4(),
+                        key: f.key || '',
+                        value: f.value || '',
+                        enabled: !f.disabled && f.type !== 'file',
+                    };
+                });
                 break;
             case 'urlencoded':
                 bodyType = 'x-www-form-urlencoded';
@@ -191,8 +217,24 @@ function convertPostmanRequest(item: any): RequestConfig {
                     enabled: !f.disabled,
                 }));
                 break;
+            case 'graphql': {
+                const { query, variables } = req.body.graphql || {};
+                // Variables go in as text: they may hold {{placeholders}} that are not valid JSON yet
+                const variablesText = typeof variables === 'string' ? variables.trim() : JSON.stringify(variables ?? {});
+                bodyType = 'json';
+                raw = `{"query":${JSON.stringify(query || '')},"variables":${variablesText || '{}'}}`;
+                break;
+            }
+            default:
+                if (req.body.mode) warn(`${req.body.mode} body is not supported`);
         }
     }
+
+    const pathVariables = (req.url?.variable || []).filter((v: any) => v.value);
+    if (pathVariables.length > 0) {
+        warn(`values of path variables were skipped (${pathVariables.map((v: any) => `:${v.key}`).join(', ')})`);
+    }
+    if (item.response?.length > 0) warn(`${item.response.length} saved example responses were skipped`);
 
     // Extract request-level scripts from item.event
     const scripts = extractScriptsFromEvents(item.event);
@@ -204,7 +246,7 @@ function convertPostmanRequest(item: any): RequestConfig {
         params: params.length > 0 ? params : [{ id: uuidv4(), key: '', value: '', enabled: true }],
         headers: headers.length > 0 ? headers : [{ id: uuidv4(), key: '', value: '', enabled: true }],
         body: { type: bodyType, raw, formData, urlencoded },
-        auth: { type: 'none' },
+        auth,
         preRequestScript: scripts.preRequestScript || undefined,
         testScript: scripts.testScript || undefined,
     };
@@ -494,6 +536,7 @@ function exportPostmanV2(collection: Collection): string {
             name: item.name,
             request: {
                 method: req.method,
+                auth: toPostmanAuth(req.auth),
                 header: req.headers
                     .filter(h => h.key)
                     .map(h => ({ key: h.key, value: h.value, disabled: !h.enabled })),
@@ -534,6 +577,9 @@ function exportPostmanV2(collection: Collection): string {
             schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
         },
         item: collection.items.map(buildPostmanItem),
+        variable: (collection.variables ?? []).map(v => ({
+            key: v.key, value: v.value, type: v.secret ? 'secret' : 'string', disabled: !v.enabled,
+        })),
     };
 
     // Add collection-level scripts

@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '@everest/core';
-import { RequestConfig, SendRequestResult } from '@everest/core';
+import { RequestConfig, RuntimeScriptResult, ScriptResult, SendRequestResult } from '@everest/core';
 import { saveToHistory } from '../services/history-service';
 import { getItemWithAncestors } from '../services/collection-service';
 import { getGlobalScope } from '../services/environment-service';
@@ -77,9 +77,9 @@ export function registerRequestHandlers(): void {
             saveToHistory(result.request, result.response);
 
             return {
-                response: result.response as any,
-                preRequestResult: result.preRequestResult as any,
-                testResult: result.testScriptResult as any
+                response: result.response,
+                preRequestResult: toScriptResult(result.preRequestResult),
+                testResult: toScriptResult(result.testScriptResult)
             };
         } catch (error: any) {
             // Re-throw so the renderer can handle cancelled vs real errors
@@ -98,6 +98,17 @@ export function registerRequestHandlers(): void {
             for (const controller of inFlight.values()) controller.abort();
         }
     });
+}
+
+/** The renderer shows console output as text lines with a level prefix. */
+function toScriptResult(result?: RuntimeScriptResult): ScriptResult | undefined {
+    return result && {
+        success: result.success,
+        error: result.error,
+        assertions: result.assertions,
+        consoleOutput: result.consoleOutput.map(({ level, args }) =>
+            (level === 'log' ? '' : `[${level.toUpperCase()}] `) + args.join(' ')),
+    };
 }
 
 function createEphemeralCookieJar() {

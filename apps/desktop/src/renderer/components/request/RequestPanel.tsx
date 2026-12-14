@@ -11,7 +11,7 @@ import { ImportCurlModal } from '../import-curl/ImportCurlModal';
 import { useTabStore, useActiveTab } from '../../store/tab-store';
 import { appEvents, NAVIGATE_TO_VARIABLE } from '../../utils/event-bus';
 
-type ConfigTab = 'params' | 'headers' | 'body' | 'auth' | 'pre-request' | 'tests';
+type ConfigTab = 'params' | 'headers' | 'body' | 'auth' | 'pre-request' | 'tests' | 'settings';
 
 export function RequestPanel() {
     const { t } = useTranslation();
@@ -19,7 +19,7 @@ export function RequestPanel() {
     const [codeGenOpen, setCodeGenOpen] = useState(false);
     const [curlImportOpen, setCurlImportOpen] = useState(false);
     const [curlInitialValue, setCurlInitialValue] = useState<string | undefined>();
-    const { updatePreRequestScript, updateTestScript } = useTabStore();
+    const { updatePreRequestScript, updateTestScript, updateVerifyTls } = useTabStore();
     const activeTab = useActiveTab();
     if (!activeTab) return null;
 
@@ -69,6 +69,10 @@ export function RequestPanel() {
                     onClick={() => setActiveConfigTab('tests')}>
                     {t('request.tests')}{request.testScript ? <span className="badge">•</span> : null}
                 </button>
+                <button className={`config-tab ${activeConfigTab === 'settings' ? 'active' : ''}`}
+                    onClick={() => setActiveConfigTab('settings')}>
+                    {t('request.settings')}{request.verifyTls === false ? <span className="badge">•</span> : null}
+                </button>
             </div>
 
             <div className="config-panel">
@@ -91,6 +95,19 @@ export function RequestPanel() {
                         onChange={(val) => updateTestScript(val)}
                         placeholder={t('scripts.testPlaceholder')}
                     />
+                )}
+                {activeConfigTab === 'settings' && (
+                    <div className="auth-fields">
+                        <label className="runner-config-checkbox">
+                            <input
+                                type="checkbox"
+                                checked={request.verifyTls !== false}
+                                onChange={(e) => updateVerifyTls(e.target.checked)}
+                            />
+                            <span>{t('request.verifyTls')}</span>
+                        </label>
+                        <p style={{ margin: 0, fontSize: 12, color: 'var(--text-tertiary)' }}>{t('request.verifyTlsHint')}</p>
+                    </div>
                 )}
             </div>
 

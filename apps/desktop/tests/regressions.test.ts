@@ -6,16 +6,18 @@ import { initTestDb, getTestDb, ipcHandlers } from '../features/support/db-mock'
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as http from 'node:http';
+import * as https from 'node:https';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 
 // Loaded with require so the electron/database mocks above are already installed.
 const { IPC_CHANNELS } = require('@everest/core');
 const collections = require('../src/main/services/collection-service');
-const { setGlobalVariables } = require('../src/main/services/environment-service');
+const { setGlobalVariables, createEnvironment, getAllEnvironments } = require('../src/main/services/environment-service');
 const { importData, exportCollection } = require('../src/main/services/import-export-service');
 const { RequestExecutor } = require('../src/main/runtime/request-executor');
 const { CollectionRunner } = require('../src/main/runtime/collection-runner');
-const { ScriptSandbox } = require('../src/main/runtime/script-engine/sandbox');
 const { registerRequestHandlers } = require('../src/main/ipc/request.ipc');
 const { useTabStore } = require('../src/renderer/store/tab-store');
 const searchUtils = require('../src/renderer/utils/search-utils');
@@ -151,6 +153,123 @@ test('form-data is sent as multipart', async () => {
     assert.match(result.body, /name="a"\r\n\r\nسلام/);
 });
 
+test('untrusted certificates are rejected unless verification is off', async () => {
+    const fixture = (name: string) => fs.readFileSync(path.join(__dirname, 'fixtures', name));
+    const secure = https.createServer({ key: fixture('self-signed.key'), cert: fixture('self-signed.crt') }, (_, res) => res.end('ok'));
+    await new Promise<void>(resolve => secure.listen(0, '127.0.0.1', resolve));
+    try {
+        const url = `https://127.0.0.1:${(secure.address() as AddressInfo).port}/`;
+        // Unverified first: the pooled connection must not be reused by the verified request
+        assert.equal((await send(request({ url, verifyTls: false }))).response.body, 'ok');
+        await assert.rejects(send(request({ url })), /certificate is not trusted: self.signed certificate \(DEPTH_ZERO_SELF_SIGNED_CERT\).*Settings tab/);
+        const script = `await pm.sendRequest('${url}')`;
+        assert.equal((await send(request({ preRequestScript: script }))).preRequestResult.success, false);
+        assert.equal((await send(request({ preRequestScript: script, verifyTls: false }))).preRequestResult.success, true);
+    } finally {
+        secure.close();
+        secure.closeAllConnections();
+    }
+});
+
+test('script console output reaches the UI as text', async () => {
+    const { testResult } = await send(request({ testScript: `console.log('a', { b: 1 }); console.error('bad')` }));
+    assert.deepEqual(testResult.consoleOutput, ['a {\n  "b": 1\n}', '[ERROR] bad']);
+});
+
+// ── Postman import and export ──
+
+const postman = (overrides: any) => JSON.stringify({
+    info: { name: 'P', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, item: [], ...overrides,
+});
+const attrs = (values: Record<string, string>) => Object.entries(values).map(([key, value]) => ({ key, value, type: 'string' }));
+const importPostman = (overrides: any) => {
+    const result = importData(postman(overrides), 'postman-v2.1');
+    assert.equal(result.success, true, result.errors?.join());
+    return { ...result, collection: collections.getCollectionById(result.collection.id) };
+};
+
+test('Postman import keeps every supported auth type', () => {
+    const item = (auth: any) => ({ name: auth.type, request: { url: 'http://x', auth } });
+    const { collection, warnings } = importPostman({ item: [
+        item({ type: 'bearer', bearer: attrs({ token: '{{t}}' }) }),
+        item({ type: 'basic', basic: { username: 'u', password: 'p' } }), // v2.0 object form
+        item({ type: 'apikey', apikey: attrs({ key: 'k', value: 'v', in: 'query' }) }),
+        item({ type: 'apikey', apikey: attrs({ key: 'k', value: 'v' }) }),
+        item({ type: 'oauth2', oauth2: attrs({ accessToken: 'a', clientId: 'i', clientSecret: 's', accessTokenUrl: 'http://t', scope: 'r', grant_type: 'client_credentials' }) }),
+        item({ type: 'noauth' }),
+    ] });
+    assert.deepEqual(collection.items.map((i: any) => i.request.auth), [
+        { type: 'bearer', bearer: { token: '{{t}}' } },
+        { type: 'basic', basic: { username: 'u', password: 'p' } },
+        { type: 'api-key', apiKey: { key: 'k', value: 'v', addTo: 'query' } },
+        { type: 'api-key', apiKey: { key: 'k', value: 'v', addTo: 'header' } },
+        { type: 'oauth2', oauth2: { grantType: 'client_credentials', accessTokenUrl: 'http://t', clientId: 'i', clientSecret: 's', scope: 'r', token: 'a' } },
+        { type: 'none' },
+    ]);
+    assert.equal(warnings, undefined);
+});
+
+test('Postman requests inherit auth from the nearest folder or the collection', () => {
+    const bearer = (token: string) => ({ type: 'bearer', bearer: attrs({ token }) });
+    const { collection } = importPostman({ auth: bearer('col'), item: [
+        { name: 'top', request: { url: 'http://x' } },
+        { name: 'off', request: { url: 'http://x', auth: { type: 'noauth' } } },
+        { name: 'F', auth: bearer('folder'), item: [{ name: 'G', item: [{ name: 'deep', request: { url: 'http://x', auth: null } }] }] },
+    ] });
+    const [top, off, folder] = collection.items;
+    assert.equal(top.request.auth.bearer.token, 'col');
+    assert.equal(off.request.auth.type, 'none');
+    assert.equal(folder.children[0].children[0].request.auth.bearer.token, 'folder');
+});
+
+test('Postman auth and collection variables survive export and import', () => {
+    const { collection } = importPostman({
+        variable: [{ key: 'base', value: 'http://x' }, { key: 'n', value: 0, disabled: true }, { key: 's', value: 'x', type: 'secret' }],
+        item: ['bearer', 'basic', 'apikey', 'oauth2', 'noauth'].map(type => ({ name: type, request: { url: '{{base}}', auth: {
+            type, [type]: attrs({ token: 't', username: 'u', password: 'p', key: 'k', value: 'v', in: 'query', accessToken: 'a', clientId: 'i', clientSecret: 's', accessTokenUrl: 'http://t', scope: 'r', authUrl: 'http://a', redirect_uri: 'http://c', grant_type: 'authorization_code' }),
+        } } })),
+    });
+    const facts = (c: any) => ({
+        auth: c.items.map((i: any) => i.request.auth),
+        variables: c.variables.map(({ key, value, enabled, secret }: any) => ({ key, value, enabled, secret })),
+    });
+    assert.deepEqual(facts(collection).variables, [
+        { key: 'base', value: 'http://x', enabled: true, secret: false },
+        { key: 'n', value: '0', enabled: false, secret: false },
+        { key: 's', value: 'x', enabled: true, secret: true },
+    ]);
+    const again = importData(exportCollection(collection, 'postman-v2.1'), 'postman-v2.1');
+    assert.equal(again.warnings, undefined);
+    assert.deepEqual(facts(collections.getCollectionById(again.collection.id)), facts(collection));
+});
+
+test('Postman GraphQL bodies become JSON and keep their placeholders', () => {
+    const { collection } = importPostman({ item: [{ name: 'q', request: { method: 'POST', url: 'http://x', body: {
+        mode: 'graphql', graphql: { query: 'query ($id: ID) { a(id: $id) }', variables: '{ "id": {{id}} }' },
+    } } }] });
+    const { body } = collection.items[0].request;
+    assert.equal(body.type, 'json');
+    assert.deepEqual(JSON.parse(body.raw.replace('{{id}}', '7')), { query: 'query ($id: ID) { a(id: $id) }', variables: { id: 7 } });
+});
+
+test('Postman import reports what Everest cannot keep', () => {
+    const { collection, warnings } = importPostman({ auth: { type: 'awsv4', awsv4: [] }, item: [
+        { name: 'F', item: [{ name: 'up', request: { method: 'POST', url: 'http://x', body: { mode: 'formdata', formdata: [{ key: 'f', type: 'file', src: '/a' }, { key: 't', value: 'v' }] } }, response: [{}, {}] }] },
+        { name: 'bin', request: { method: 'POST', url: { raw: 'http://x/:id', variable: [{ key: 'id', value: '7' }] }, body: { mode: 'file', file: { src: '/a' } } } },
+    ] });
+    // An inherited auth problem is reported once, where it is defined
+    assert.deepEqual(warnings, [
+        'Collection: auth type "awsv4" is not supported',
+        'F / up: file field "f" was disabled because file uploads are not supported',
+        'F / up: 2 saved example responses were skipped',
+        'bin: file body is not supported',
+        'bin: values of path variables were skipped (:id)',
+    ]);
+    const [file, text] = collection.items[0].children[0].request.body.formData;
+    assert.deepEqual([file.enabled, text.enabled], [false, true]);
+    assert.equal(collection.items[1].request.auth.type, 'none');
+});
+
 // ── Runner and scripts ───────────────────────────────────────────
 
 test('Runner marks an unreachable request as failed', async () => {
@@ -161,23 +280,62 @@ test('Runner marks an unreachable request as failed', async () => {
     assert.equal(results[0].passed, false);
 });
 
-test('pm.test, pm.expect and the variable scopes exist', async () => {
-    const result = await new ScriptSandbox().execute(`
-        pm.test('good', () => pm.expect(pm.response.code).to.equal(200));
-        pm.test('bad', () => pm.expect(1).to.equal(2));
-        pm.environment.set('token', 'abc');
-        pm.collectionVariables.set('c', '1');
-        pm.globals.set('g', '1');
-        pm.test('row', () => pm.expect(pm.iterationData.get('id')).to.equal('7'));
-    `, {
-        request: request(),
-        response: { status: 200, statusText: 'OK', headers: {}, body: '{}', time: 1, size: 2, contentType: '' },
-        scopes: { local: {}, data: { id: '7' }, environment: {}, collection: {}, global: {} },
-        info: {},
-    }, { sendRequestHandler: () => {} });
-    assert.equal(result.error, undefined);
-    assert.deepEqual(result.assertions.map((a: any) => [a.name, a.passed]), [['good', true], ['bad', false], ['row', true]]);
-    assert.deepEqual(result.mutations.environment, [{ operation: 'set', key: 'token', value: 'abc' }]);
+const runCollection = async (requests: any[], collection: any = {}) => {
+    const results: any[] = [];
+    const items = requests.map((r, i) => ({ id: `i${i}`, collectionId: 'c', parentId: null, name: r.name, type: 'request', sortOrder: i, request: request(r) }));
+    await new CollectionRunner({ id: 'c', name: 'c', items, ...collection }, { iterations: 1 }, { onItemComplete: (r: any) => results.push(r) }).start();
+    return results;
+};
+
+test('Send runs the request scripts and returns their results', async () => {
+    const { response, testResult, preRequestResult } = await send(request({
+        preRequestScript: `pm.variables.set('v', 'fromScript'); pm.request.addHeader('X-Script', '{{v}}');`,
+        testScript: `pm.test('echoed', () => pm.expect(pm.response.json().headers['x-script']).to.equal('fromScript')); pm.test('no', () => pm.expect(1).to.equal(2));`,
+    }));
+    assert.equal(JSON.parse(response.body).headers['x-script'], 'fromScript');
+    assert.equal(preRequestResult.success, true);
+    assert.deepEqual(testResult.assertions.map((a: any) => [a.name, a.passed]), [['echoed', true], ['no', false]]);
+});
+
+test('Send persists environment changes made by scripts', async () => {
+    const env = createEnvironment('e');
+    await send(request({ testScript: `pm.environment.set('token', 'abc')` }), env.id);
+    assert.equal(getAllEnvironments()[0].variables[0].value, 'abc');
+});
+
+test('Cancel stops a request whose script is still running', async () => {
+    const pending = assert.rejects(send(request({ id: 'c', preRequestScript: `await new Promise(r => setTimeout(r, 5000))` })), /Request cancelled/);
+    await new Promise(r => setTimeout(r, 50));
+    await ipcHandlers[IPC_CHANNELS.REQUEST_CANCEL]({}, 'c');
+    await pending;
+});
+
+test('Runner fails a request whose assertion or script fails', async () => {
+    const results = await runCollection([
+        { name: 'good', testScript: `pm.test('a', () => {})` },
+        { name: 'assertion', testScript: `pm.test('a', () => pm.expect(false).to.be.true)` },
+        { name: 'script', testScript: `nope()` },
+    ]);
+    assert.deepEqual(results.map(r => [r.itemName, r.passed, r.testSummary.total]), [['good', true, 1], ['assertion', false, 1], ['script', false, 0]]);
+    assert.match(results[2].error, /ReferenceError/);
+});
+
+test('Runner counts assertions from collection and request scripts', async () => {
+    const [result] = await runCollection([{ name: 'x', testScript: `pm.test('request', () => {})` }], {
+        preRequestScript: `pm.request.addHeader('X-Col', '1')`,
+        testScript: `pm.test('collection', () => pm.expect(pm.response.json().headers['x-col']).to.equal('1'))`,
+    });
+    assert.deepEqual(result.testResults.map((a: any) => [a.name, a.level, a.passed]), [['request', 'request', true], ['collection', 'collection', true]]);
+});
+
+test('setNextRequest jumps, loops and stops', async () => {
+    const results = await runCollection([
+        { name: 'A', testScript: `pm.execution.setNextRequest('C')` },
+        { name: 'B' },
+        { name: 'C', testScript: `const n = Number(pm.variables.get('n') || 0) + 1; pm.variables.set('n', n); pm.execution.setNextRequest(n < 3 ? 'C' : null)` },
+        { name: 'D' },
+    ]);
+    assert.deepEqual(results.map(r => r.itemName), ['A', 'C', 'C', 'C']);
 });
 
 test('dynamic variables resolve', () => {

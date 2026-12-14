@@ -51,6 +51,8 @@ export interface RequestConfig {
     auth: AuthConfig;
     preRequestScript?: string;
     testScript?: string;
+    /** Reject untrusted TLS certificates. Defaults to true when absent. */
+    verifyTls?: boolean;
 }
 
 // ─── Response Data ───────────────────────────────────────────────
@@ -153,6 +155,8 @@ export interface ImportResult {
     collection?: Collection;
     environment?: Environment;
     errors?: string[];
+    /** Parts of the source that were changed or skipped. Absent when everything was kept. */
+    warnings?: string[];
 }
 
 // ─── Scripts & Testing ───────────────────────────────────────────
@@ -501,6 +505,8 @@ export interface RuntimeScriptResult {
     mutations?: VariableMutations;
     /** Request modifications from pre-request scripts */
     requestOverrides?: Partial<RequestConfig>;
+    /** Target of pm.execution.setNextRequest: null stops the iteration, undefined means it was not called */
+    nextRequest?: string | null;
     /** Execution timing */
     executionTimeMs: number;
 }
@@ -581,6 +587,8 @@ export interface RuntimeRunnerItemResult extends RunnerItemResult {
     preRequestResult?: RuntimeScriptResult;
     /** Test script result */
     testScriptResult?: RuntimeScriptResult;
+    /** Last pm.execution.setNextRequest target; see RuntimeScriptResult.nextRequest */
+    nextRequest?: string | null;
     /** Timing breakdown */
     timing: ExecutionTiming;
     /** Test summary */

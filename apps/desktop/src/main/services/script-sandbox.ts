@@ -27,11 +27,11 @@ export async function runScript(script: string, context: ScriptContext): Promise
     };
 
     // Dummy request handler for the shim since single-request shim doesn't fully support sendRequest
-    const dummyRequestHandler = async () => { throw new Error('pm.sendRequest is only supported in collection runs'); };
+    const sendRequest = async () => { throw new Error('pm.sendRequest is only supported in collection runs'); };
 
     const result = await sandbox.execute(script, runtimeContext, {
         timeoutMs: 5000,
-        sendRequestHandler: dummyRequestHandler
+        sendRequest
     });
 
     // Extract environment mutations for the old API

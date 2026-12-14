@@ -1,12 +1,21 @@
 import React, { useState } from 'react';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useCollectionStore } from '../../store/collection-store';
-import { ImportFormat, ExportFormat } from '@everest/core';
+import { ImportFormat, ExportFormat, ImportResult } from '@everest/core';
 import { SFIcon } from '../common/SFIcon';
 import { ImportNameModal } from '../common/ImportNameModal';
 
 interface ImportExportModalProps {
     onClose: () => void;
+}
+
+function describeImport(res: ImportResult, fallbackName: string): string {
+    const name = res.collection?.name || res.environment?.name || fallbackName;
+    const kind = res.environment ? 'environment' : 'collection';
+    const warnings = res.warnings?.length
+        ? `\n\n⚠️ Some parts were changed or skipped:\n${res.warnings.map(w => `• ${w}`).join('\n')}`
+        : '';
+    return `✅ Imported ${kind}: ${name}${warnings}`;
 }
 
 export function ImportExportModal({ onClose }: ImportExportModalProps) {
@@ -69,7 +78,7 @@ export function ImportExportModal({ onClose }: ImportExportModalProps) {
             // But we need to get the file content first to derive the name
             const res = await window.api.importFile();
             if (res.success) {
-                setResult(`✅ Imported collection: ${res.collection?.name || 'Unknown'}`);
+                setResult(describeImport(res, 'Unknown'));
                 fetchCollections();
             } else {
                 setError(`❌ ${res.errors?.join(', ') || 'Import failed or cancelled'}`);
@@ -89,7 +98,7 @@ export function ImportExportModal({ onClose }: ImportExportModalProps) {
             if (pendingImportSource === 'text') {
                 const res = await window.api.importData(importText, importFormat, customName);
                 if (res.success) {
-                    setResult(`✅ Imported collection: ${res.collection?.name || customName}`);
+                    setResult(describeImport(res, customName));
                     fetchCollections();
                 } else {
                     setError(`❌ ${res.errors?.join(', ') || 'Import failed'}`);
