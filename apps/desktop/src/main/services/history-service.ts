@@ -1,26 +1,42 @@
 import { randomUUID as uuidv4 } from 'crypto';
 import { getDb, markDirty } from '../storage/database';
 import { HistoryEntry, RequestConfig, ResponseData } from '@everest/core';
+import { collectSecrets, createRedactor } from '../utils/redact';
 
 // Maximum number of history entries to retain in the database.
 // Each entry contains full request+response JSON, so this prevents unbounded DB growth.
 const MAX_HISTORY_ENTRIES = 1000;
 
+export interface SaveHistoryOptions {
+    /** Request as typed in the editor. Its {{variables}} replace resolved secrets. */
+    original?: RequestConfig;
+    /** Values of secret variables; see getSecretValues */
+    secretValues?: string[];
+    collectionItemId?: string;
+}
+
 /**
- * Save a request/response pair to history.
+ * Redact a request/response pair and save it to history.
  */
-export function saveToHistory(request: RequestConfig, response: ResponseData): HistoryEntry {
+export function saveToHistory(sentRequest: RequestConfig, receivedResponse: ResponseData, options: SaveHistoryOptions = {}): HistoryEntry {
+    const redactor = createRedactor(
+        collectSecrets([{ request: sentRequest, response: receivedResponse }], options.secretValues)
+    );
+    const request = redactor.request(sentRequest, options.original);
+    const response = redactor.response(receivedResponse);
+
     const db = getDb();
     const entry: HistoryEntry = {
         id: uuidv4(),
         timestamp: Date.now(),
         request,
         response,
+        ...(options.collectionItemId && { collectionItemId: options.collectionItemId }),
     };
 
     db.run(
-        `INSERT INTO history (id, timestamp, method, url, request_json, response_json, status, duration_ms)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO history (id, timestamp, method, url, request_json, response_json, status, duration_ms, collection_item_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
             entry.id,
             entry.timestamp,
@@ -30,6 +46,7 @@ export function saveToHistory(request: RequestConfig, response: ResponseData): H
             JSON.stringify(response),
             response.status,
             response.time,
+            options.collectionItemId ?? null,
         ]
     );
 

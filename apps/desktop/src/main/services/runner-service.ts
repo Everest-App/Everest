@@ -1,6 +1,7 @@
-import { Collection, RunnerConfig, RunnerResult, RunnerItemResult } from '@everest/core';
+import { Collection, CollectionItem, RunnerConfig, RunnerResult, RunnerItemResult } from '@everest/core';
 import { CollectionRunner } from '../runtime/collection-runner';
 import { createFolderRunner } from '../runtime/folder-runner';
+import { getSecretValues, saveRun } from './run-service';
 import { BrowserWindow } from 'electron';
 import { IPC_CHANNELS } from '@everest/core';
 
@@ -14,6 +15,9 @@ export async function runCollection(collection: Collection, config: RunnerConfig
             ...config,
             persistVariables: false // Default to false for legacy API
         };
+
+        const environmentId = config.environmentId || null;
+        const initialSecrets = getSecretValues(environmentId, collection.variables);
 
         const hooks = {
             onProgress: (status: any) => {
@@ -82,6 +86,25 @@ export async function runCollection(collection: Collection, config: RunnerConfig
                     aborted: status.state === 'cancelled',
                 };
                 
+                try {
+                    finalResult.runId = saveRun({
+                        targetType: config.folderId ? 'folder' : 'collection',
+                        targetId: config.folderId || collection.id,
+                        collectionId: collection.id,
+                        environmentId,
+                        name: (config.folderId && findItemName(collection.items, config.folderId)) || collection.name,
+                        state: status.state,
+                        iterations: finalResult.iterations,
+                        startedAt: finalResult.startedAt,
+                        completedAt: finalResult.completedAt,
+                        durationMs: finalResult.totalDuration,
+                        steps: mappedResults,
+                        secretValues: [...initialSecrets, ...getSecretValues(environmentId, collection.variables, results)],
+                    });
+                } catch (error: any) {
+                    console.error('[Runner] Failed to save run:', error.message);
+                }
+
                 runners.delete(collection.id);
                 resolve(finalResult);
             },
@@ -119,6 +142,14 @@ export async function runCollection(collection: Collection, config: RunnerConfig
         runners.set(collection.id, runner);
         runner.start();
     });
+}
+
+function findItemName(items: CollectionItem[], id: string): string | undefined {
+    for (const item of items) {
+        const name = item.id === id ? item.name : findItemName(item.children ?? [], id);
+        if (name) return name;
+    }
+    return undefined;
 }
 
 export function cancelRun(collectionId: string): void {

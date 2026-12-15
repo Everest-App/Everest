@@ -2,18 +2,52 @@
  * Run store: secret redaction, run persistence and history wiring.
  * Run with: npm run test:unit (from apps/desktop)
  */
-import { initTestDb, getTestDb } from '../features/support/db-mock';
-import { test, beforeEach } from 'node:test';
+import { initTestDb, getTestDb, ipcHandlers } from '../features/support/db-mock';
+import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import initSqlJs from 'sql.js';
 
 // Loaded with require so the electron/database mocks above are already installed.
+const { IPC_CHANNELS } = require('@everest/core');
 const { REDACTED, collectSecrets, createRedactor } = require('../src/main/utils/redact');
 const runs = require('../src/main/services/run-service');
 const { createEnvironment, updateEnvironment, setGlobalVariables } = require('../src/main/services/environment-service');
+const collections = require('../src/main/services/collection-service');
+const { runCollection, cancelRun } = require('../src/main/services/runner-service');
+const { registerRequestHandlers } = require('../src/main/ipc/request.ipc');
+const { registerHistoryHandlers } = require('../src/main/ipc/history.ipc');
+const { RequestExecutor } = require('../src/main/runtime/request-executor');
 
+let server: http.Server;
+let base = '';
+let onSlowRequest = () => {};
+
+before(async () => {
+    server = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', c => { body += c; });
+        req.on('end', () => {
+            const json = (status: number, value: any) => {
+                res.writeHead(status, { 'Content-Type': 'application/json', 'Set-Cookie': 'sid=CANARY-cookie; Path=/' });
+                res.end(JSON.stringify(value));
+            };
+            if (req.url === '/login') return json(200, { user: 'bob', accessToken: 'CANARY-login', roles: ['a', 'b'] });
+            if (req.url === '/500') return json(500, {});
+            if (req.url === '/401') return json(401, {});
+            if (req.url === '/slow') { onSlowRequest(); setTimeout(() => json(200, {}), 2000).unref(); return; }
+            json(200, { seenUrl: req.url, seenHeaders: Object.values(req.headers), seenBody: body });
+        });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    registerRequestHandlers();
+    registerHistoryHandlers();
+});
+after(() => { RequestExecutor.destroyAgents(); server.closeAllConnections(); server.close(); });
 beforeEach(() => initTestDb());
 
 const row = (key: string, value: string, id = key) => ({ id, key, value, enabled: true });
@@ -311,4 +345,176 @@ test('migration: 005 keeps existing history rows unchanged', async () => {
     }
     assert.deepEqual(db.exec('SELECT id, url, collection_item_id FROM history')[0].values, [['h1', 'u', null]]);
     db.close();
+});
+
+// ── Part 3: wiring ───────────────────────────────────────────────
+
+const send = (config: any, environmentId?: string, itemId?: string) =>
+    ipcHandlers[IPC_CHANNELS.REQUEST_SEND]({}, config, environmentId, itemId);
+const history = () => ipcHandlers[IPC_CHANNELS.HISTORY_GET_ALL]({});
+const secretVariable = (key: string, value: string) => ({ id: key, key, value, enabled: true, secret: true });
+const seedEnvironment = (...variables: any[]) => {
+    const env = createEnvironment('e');
+    updateEnvironment({ ...env, variables });
+    return env.id;
+};
+/** Create a collection with one folder F that holds the given requests. */
+const seed = (requests: any[]) => {
+    const col = collections.createCollection('Col');
+    const folder = collections.addCollectionItem(col.id, null, { name: 'F', type: 'folder', parentId: null });
+    requests.forEach((r, i) => collections.addCollectionItem(col.id, folder.id, {
+        name: r.name ?? `R${i}`, type: 'request', parentId: folder.id, request: request({ id: `q${i}`, url: `${base}/echo`, ...r }),
+    }));
+    return { collection: collections.getCollectionById(col.id), folderId: folder.id };
+};
+const run = (collection: any, config: any = {}) =>
+    runCollection(collection, { collectionId: collection.id, iterations: 1, delayMs: 0, stopOnError: false, ...config });
+/** One request per kind of credential. */
+const credentialRequests = () => [
+    { auth: { type: 'bearer', bearer: { token: 'CANARY-bearer' } } },
+    { auth: { type: 'basic', basic: { username: 'bob', password: 'CANARY-basic' } } },
+    { auth: { type: 'api-key', apiKey: { key: 'k', value: 'CANARY-apikey', addTo: 'query' } } },
+    { url: `${base}/echo?api_key=CANARY-query`, params: [row('api_key', 'CANARY-query')] },
+    { url: `${base}/{{path}}`, headers: [row('X-Custom', '{{path}}')] },
+    { url: `${base}/login`, method: 'POST', body: { type: 'json', raw: '{"password":"CANARY-password"}' } },
+];
+
+test('wiring: no canary reaches the database after sends and a run', async () => {
+    const environmentId = seedEnvironment(secretVariable('path', 'CANARY-variable'));
+    const { collection } = seed(credentialRequests());
+    const basic = Buffer.from('bob:CANARY-basic').toString('base64');
+
+    const live = [];
+    for (const r of credentialRequests()) live.push(await send(request({ url: `${base}/echo`, ...r }), environmentId));
+    const result = await run(collection, { environmentId });
+
+    assert.deepEqual([count('history'), count('runs'), count('run_steps')], [6, 1, 6]);
+    assert.ok(!dump().includes('CANARY') && !dump().includes(basic), dump());
+    assert.deepEqual([result.totalRequests, result.totalPassed], [6, 6]);
+
+    // The caller still sees real data
+    for (const body of [live[5].response.body, result.results[5].response.body]) {
+        assert.deepEqual(JSON.parse(body), { user: 'bob', accessToken: 'CANARY-login', roles: ['a', 'b'] });
+    }
+    assert.ok(live[0].response.body.includes('Bearer CANARY-bearer'));
+    assert.ok(live[2].response.body.includes('k=CANARY-apikey'));
+    assert.equal(result.results[0].request.auth.bearer.token, 'CANARY-bearer');
+    // and the stored body keeps its shape
+    assert.deepEqual(JSON.parse(runs.getRun(result.runId).steps[5].response.body), { user: 'bob', accessToken: REDACTED, roles: ['a', 'b'] });
+});
+
+test('wiring: a token from step 1 is redacted where step 2 echoes it', async () => {
+    const { collection } = seed([
+        { url: `${base}/login`, testScript: `pm.variables.set('t', pm.response.json().accessToken)` },
+        { url: `${base}/echo`, headers: [row('X-Custom', '{{t}}')] },
+    ]);
+    const result = await run(collection);
+    assert.ok(result.results[1].response.body.includes('CANARY-login'));
+    assert.ok(!dump().includes('CANARY'));
+    assert.ok(JSON.parse(runs.getRun(result.runId).steps[1].response.body).seenHeaders.includes(REDACTED));
+});
+
+test('wiring: history keeps {{token}} and the collection item, and stores literal secrets as the marker', async () => {
+    const environmentId = seedEnvironment(secretVariable('token', 'CANARY-token'));
+    const { collection } = seed([{}]);
+    const itemId = collection.items[0].children[0].id;
+    await send(request({
+        url: `${base}/echo?token={{token}}`, headers: [row('Authorization', 'Bearer {{token}}'), row('X-Api-Key', 'CANARY-literal')],
+    }), environmentId, itemId);
+
+    const [entry] = await history();
+    assert.deepEqual(entry.request.headers.map((h: any) => h.value), ['Bearer {{token}}', REDACTED]);
+    assert.equal(entry.request.url, `${base}/echo?token={{token}}`);
+    assert.deepEqual(select('SELECT url, collection_item_id FROM history'), [[entry.request.url, itemId]]);
+    assert.ok(!dump().includes('CANARY'));
+});
+
+test('wiring: a secret changed by the request script is redacted with its old and new value', async () => {
+    const environmentId = seedEnvironment(secretVariable('s', 'CANARY-old'));
+    await send(request({
+        url: `${base}/{{s}}`, headers: [row('X-Custom', 'CANARY-old')], preRequestScript: `pm.environment.set('s', ['CANARY', 'new'].join('-'))`,
+    }), environmentId);
+    assert.equal(count('history'), 1);
+    assert.ok(!/CANARY-(old|new)/.test(dump()), dump());
+});
+
+test('wiring: a value that a run script stores in a secret variable is redacted', async () => {
+    const environmentId = seedEnvironment(secretVariable('s', ''));
+    const { collection } = seed([
+        { testScript: `pm.environment.set('s', ['CANARY', 'runtime'].join('-'))` },
+        { url: `${base}/{{s}}` },
+    ]);
+    const result = await run(collection, { environmentId });
+    assert.ok(result.results[1].request.url.endsWith('/CANARY-runtime'));
+    assert.ok(!dump().includes('CANARY-runtime'), dump());
+    assert.equal(count('run_steps'), 2);
+});
+
+test('wiring: a history failure does not hide the response', async () => {
+    const db: any = getTestDb();
+    const original = db.run;
+    db.run = function (sql: string, ...args: any[]) {
+        if (/INSERT INTO history/.test(sql)) throw new Error('disk full');
+        return original.call(this, sql, ...args);
+    };
+    const result = await send(request({ url: `${base}/login` }));
+    assert.equal(result.response.status, 200);
+    assert.equal(count('history'), 0);
+});
+
+test('wiring: a looped request creates one step per execution', async () => {
+    const { collection } = seed([
+        { name: 'A' },
+        { name: 'B', testScript: `const n = Number(pm.variables.get('n') || 0) + 1; pm.variables.set('n', n); pm.execution.setNextRequest(n < 3 ? 'B' : null)` },
+    ]);
+    const stored = runs.getRun((await run(collection)).runId);
+    assert.deepEqual(stored.steps.map((s: any) => [s.seq, s.itemName]), [[0, 'A'], [1, 'B'], [2, 'B'], [3, 'B']]);
+    assert.equal(stored.healthy, true);
+});
+
+test('wiring: health of a 500 without assertions and a 401 with a passing one', async () => {
+    const healthOf = async (r: any) => runs.getRun((await run(seed([r]).collection)).runId).healthy;
+    assert.equal(await healthOf({ url: `${base}/500` }), false);
+    assert.equal(await healthOf({ url: `${base}/401`, testScript: `pm.test('is 401', () => pm.response.to.have.status(401))` }), true);
+});
+
+test('wiring: folder runs are stored under the folder', async () => {
+    const { collection, folderId } = seed([{}]);
+    const { runId } = await run(collection, { folderId });
+    const stored = runs.getRun(runId);
+    assert.deepEqual([stored.targetType, stored.targetId, stored.collectionId, stored.name], ['folder', folderId, collection.id, 'F']);
+    assert.equal(runs.getLastHealthyRun('folder', folderId, null).id, runId);
+});
+
+test('wiring: stop-on-error and cancelled runs are stored and not healthy', async () => {
+    const failing = seed([{ testScript: `pm.test('no', () => { throw new Error('x') })` }, {}]).collection;
+    const stopped = runs.getRun((await run(failing, { stopOnError: true })).runId);
+    assert.deepEqual([stopped.state, stopped.healthy, stopped.totalSteps], ['error', false, 1]);
+
+    const slow = seed([{}, { url: `${base}/slow` }, {}]).collection;
+    onSlowRequest = () => cancelRun(slow.id);
+    const result = await run(slow);
+    const cancelled = runs.getRun(result.runId);
+    assert.equal(result.aborted, true);
+    assert.deepEqual([cancelled.state, cancelled.healthy, cancelled.totalSteps, cancelled.failedSteps], ['cancelled', false, 2, 1]);
+});
+
+test('wiring: a failed save still resolves the run, without runId or request data in the log', async t => {
+    const logged: any[] = [];
+    t.mock.method(console, 'error', (...args: any[]) => { logged.push(args.join(' ')); });
+    const { collection } = seed([{ url: `${base}/login` }, {}]);
+    failInsert(2);
+    const result = await run(collection);
+    assert.equal(result.totalPassed, 2);
+    assert.ok(!('runId' in result));
+    assert.deepEqual([count('runs'), count('run_steps')], [0, 0]);
+    assert.equal(logged.length, 1);
+    assert.ok(!/CANARY|127\.0\.0\.1/.test(logged[0]));
+});
+
+test('wiring: clearing history also deletes runs', async () => {
+    await send(request({ url: `${base}/echo` }));
+    await run(seed([{}]).collection);
+    await ipcHandlers[IPC_CHANNELS.HISTORY_CLEAR]({});
+    assert.deepEqual([count('history'), count('runs'), count('run_steps')], [0, 0, 0]);
 });

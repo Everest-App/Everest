@@ -72,6 +72,8 @@ export interface HistoryEntry {
     timestamp: number;
     request: RequestConfig;
     response: ResponseData;
+    /** Collection item the request was sent from */
+    collectionItemId?: string;
 }
 
 // ─── Code Generation ─────────────────────────────────────────────
@@ -236,6 +238,7 @@ export interface RunnerResult {
     startedAt: number;
     completedAt: number;
     aborted?: boolean; // true if user cancelled mid-run
+    runId?: string; // stored run; absent when it could not be saved
 }
 
 // ─── Collection Management (Drag & Drop, Save-to-Folder) ─────────

@@ -1,6 +1,8 @@
 import { randomUUID as uuidv4 } from 'crypto';
 import { getDb, markDirty } from '../storage/database';
-import { HttpMethod, RequestConfig, ResponseData, RunnerState, TestAssertion, Variable, VariableResolver } from '@everest/core';
+import {
+    HttpMethod, RequestConfig, ResponseData, RunnerState, RuntimeRunnerItemResult, TestAssertion, Variable, VariableResolver,
+} from '@everest/core';
 import { getAllEnvironments, getGlobalVariables } from './environment-service';
 import { collectSecrets, createRedactor, Redactor } from '../utils/redact';
 
@@ -87,8 +89,15 @@ export interface SaveRunInput {
     secretValues?: string[];
 }
 
-/** Values of enabled secret variables, as stored and with their own {{variables}} resolved. */
-export function getSecretValues(environmentId: string | null | undefined, collectionVariables: Variable[] = []): string[] {
+/**
+ * Values of enabled secret variables, as stored and with their own {{variables}} resolved.
+ * With `results`, also the values that request scripts gave those variables.
+ */
+export function getSecretValues(
+    environmentId: string | null | undefined,
+    collectionVariables: Variable[] = [],
+    results: RuntimeRunnerItemResult[] = [],
+): string[] {
     const environment = (environmentId && getAllEnvironments().find(e => e.id === environmentId)?.variables) || [];
     const global = getGlobalVariables();
     const enabled = (variables: Variable[]) => variables.filter(v => v.enabled && v.key);
@@ -96,10 +105,17 @@ export function getSecretValues(environmentId: string | null | undefined, collec
     const resolver = new VariableResolver({
         environment: scope(environment), collection: scope(collectionVariables), global: scope(global),
     });
-    const values = enabled([...environment, ...collectionVariables, ...global])
-        .filter(v => v.secret && v.value)
-        .flatMap(v => [v.value, resolver.replaceIn(v.value)]);
-    return [...new Set(values)];
+    const secrets = enabled([...environment, ...collectionVariables, ...global]).filter(v => v.secret);
+    const values = secrets.filter(v => v.value).flatMap(v => [v.value, resolver.replaceIn(v.value)]);
+
+    const names = new Set(secrets.map(v => v.key));
+    const changes = results
+        .flatMap(r => [r.preRequestResult, r.testScriptResult])
+        .flatMap(script => Object.values(script?.mutations ?? {}).flat())
+        .filter(m => m.operation === 'set' && names.has(m.key) && m.value)
+        .map(m => String(m.value));
+
+    return [...new Set([...values, ...changes])];
 }
 
 /** Redact a run and store it with its steps. Nothing is stored when any part fails. */
