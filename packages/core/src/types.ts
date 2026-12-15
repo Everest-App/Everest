@@ -247,6 +247,7 @@ export interface FlowExtraction {
     variable: string;
     source: 'body' | 'header';
     path: (string | number)[]; // header: one element, the header name
+    secret?: boolean; // redact the value in stored runs; absent means false
 }
 
 export interface FlowStep {

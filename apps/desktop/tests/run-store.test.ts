@@ -116,6 +116,13 @@ test('redact: JSON keeps keys, array lengths, null and booleans', () => {
     assert.equal(JSON.parse(out).passwordHint, 'dog');
 });
 
+test('redact: session and JWT keys are sensitive, similar names are not', () => {
+    const body = JSON.stringify({ session: 'CANARY-1', session_id: 'CANARY-2', 'Session-Token': 'CANARY-3', JWT: 'CANARY-4', sessions: 'open', jwtIssuer: 'me' });
+    assert.deepEqual(JSON.parse(redactBody(body)), {
+        session: REDACTED, session_id: REDACTED, 'Session-Token': REDACTED, JWT: REDACTED, sessions: 'open', jwtIssuer: 'me',
+    });
+});
+
 test('redact: a secret equal to a key name leaves every key in place', () => {
     const body = '{"password":"password","note":"my password"}';
     assert.deepEqual(JSON.parse(redactBody(body)), { password: REDACTED, note: `my ${REDACTED}` });

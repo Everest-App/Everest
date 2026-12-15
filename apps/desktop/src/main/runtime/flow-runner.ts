@@ -1,4 +1,6 @@
-import type { CollectionItem, ElectronAPI, RunnerState, RuntimeRunnerItemResult, VariableMutation } from '@everest/core';
+import type {
+    CollectionItem, FlowDefinition, FlowRunMode, FlowStep, FlowStepResult, RunnerState, RuntimeRunnerItemResult, VariableMutation,
+} from '@everest/core';
 import type { ItemWithAncestors } from '../services/collection-service';
 import type { CollectionVariableManager } from './collection-variable-manager';
 import type { EnvironmentManager } from './environment-manager';
@@ -9,16 +11,6 @@ import { RequestExecutor } from './request-executor';
 import { RuntimeEngine } from './runtime-engine';
 import { TestResultEngine } from './test-result-engine';
 import { RuntimeVariableResolver } from './variable-resolver';
-
-// @everest/core lists its exports by name; these types are reachable through ElectronAPI
-export type Flow = Awaited<ReturnType<ElectronAPI['getFlows']>>[number];
-export type FlowDefinition = Flow['definition'];
-export type FlowStep = FlowDefinition['steps'][number];
-export type FlowExtraction = FlowStep['extract'][number];
-export type FlowRunOptions = Parameters<ElectronAPI['runFlow']>[1];
-export type FlowCommand = Parameters<ElectronAPI['controlFlow']>[1];
-export type FlowRunResult = Awaited<ReturnType<ElectronAPI['runFlow']>>;
-export type FlowStepResult = FlowRunResult['steps'][number];
 
 type HealthInput = Pick<RuntimeRunnerItemResult, 'passed' | 'testResults' | 'response'>;
 
@@ -38,11 +30,20 @@ export interface FlowHooks {
     onState?(state: RunnerState): void;
 }
 
+export interface ExtractedValue {
+    variable: string;
+    value: string;
+    /** The extraction was marked secret at any time during the run */
+    secret: boolean;
+}
+
 export interface FlowOutcome {
     state: RunnerState;
     /** In flow order, including steps that did not run */
     steps: FlowStepResult[];
 }
+
+const extractionKey = (stepId: string, extractionId: string) => JSON.stringify([stepId, extractionId]);
 
 /** Steps in execution order. Only valid definitions are stored, so the links always end. */
 export function orderSteps(definition: FlowDefinition): FlowStep[] {
@@ -67,16 +68,19 @@ export class FlowRunner {
     private readonly abortController = new AbortController();
     private readonly executor = new RequestExecutor();
     private readonly cookieJar = createCookieJar();
-    private readonly extractedValues = new Set<string>();
+    private readonly extractedValues: { key: string; variable: string; value: string }[] = [];
+    private readonly secretExtractions = new Set<string>();
     private flowScope: Record<string, any> = {};
     private resumeRun?: () => void;
 
     constructor(
         private definition: FlowDefinition,
-        private mode: FlowRunOptions['mode'],
+        private mode: FlowRunMode,
         private readonly services: FlowServices,
         private readonly hooks: FlowHooks = {},
-    ) {}
+    ) {
+        this.updateDefinition(definition);
+    }
 
     /** Rejects without sending anything when the flow is empty or a request no longer exists. */
     public async run(): Promise<FlowOutcome> {
@@ -128,6 +132,11 @@ export class FlowRunner {
     /** Use edited extractions from the next step on. Steps and their order must be the same. */
     public updateDefinition(definition: FlowDefinition): void {
         this.definition = definition;
+        for (const step of definition.steps) {
+            for (const extraction of step.extract) {
+                if (extraction.secret) this.secretExtractions.add(extractionKey(step.id, extraction.id));
+            }
+        }
     }
 
     /** Every variable value seen after a step, whoever set it. Used to find values of secret variables. */
@@ -136,8 +145,8 @@ export class FlowRunner {
     }
 
     /** Every value an extraction produced, including replaced ones. */
-    public getExtractedValues(): string[] {
-        return [...this.extractedValues];
+    public getExtractedValues(): ExtractedValue[] {
+        return this.extractedValues.map(({ key, variable, value }) => ({ variable, value, secret: this.secretExtractions.has(key) }));
     }
 
     /** Raw engine results, which include the changes made by request scripts. */
@@ -264,7 +273,7 @@ export class FlowRunner {
             let changed = alwaysReport;
 
             for (const extraction of this.step(id).extract) {
-                const key = JSON.stringify([id, extraction.id]);
+                const key = extractionKey(id, extraction.id);
                 const content = JSON.stringify([extraction.variable, extraction.source, extraction.path]);
                 if (this.applied.get(key) === content) continue;
                 this.applied.set(key, content);
@@ -272,7 +281,7 @@ export class FlowRunner {
                 try {
                     const value = extractValue(result.response!, extraction);
                     this.flowScope[extraction.variable] = value;
-                    this.extractedValues.add(value);
+                    this.extractedValues.push({ key, variable: extraction.variable, value });
                     this.recordValues({ [extraction.variable]: value });
                     values.set(extraction.id, { extractionId: extraction.id, variable: extraction.variable, value });
                 } catch (error: any) {

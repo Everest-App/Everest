@@ -42,13 +42,13 @@ before(async () => {
                 res.end(value);
             };
             const authorized = req.headers.authorization === `Bearer ${TOKEN}`;
-            // "session" is not a sensitive key name, so only its use as a credential reveals it
-            if (line === 'POST /login') return json(200, `{"data":{"session":"${TOKEN}"}}`, { 'Set-Cookie': 'sid=cookie-1' });
+            // "credentialValue" is not a sensitive key name, so only its use as a credential reveals it
+            if (line === 'POST /login') return json(200, `{"data":{"credentialValue":"${TOKEN}"}}`, { 'Set-Cookie': 'sid=cookie-1' });
             if (line === 'POST /orders') return authorized ? json(201, `{"order":{"id":${ORDER_ID}},"by":"${TOKEN}"}`) : json(401, '{}');
             if (req.url === `/orders/${ORDER_ID}`) return authorized ? json(200, `{"id":${ORDER_ID}}`) : json(401, '{}');
             if (req.url === '/500') return json(500, '{"v":1}');
             if (req.url === '/slow') { onSlowRequest(); setTimeout(() => json(200, '{}'), 3000).unref(); return; }
-            json(200, JSON.stringify({ url: req.url, n: seen.length, jwt: 'CANARY-unused', headers: req.headers }));
+            json(200, JSON.stringify({ url: req.url, n: seen.length, extra: 'CANARY-unused', headers: req.headers }));
         });
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -100,7 +100,7 @@ const orderFlow = () => {
     const auth = collection('Auth');
     const shop = collection('Shop');
     return define(
-        [auth('/login', { method: 'POST' }), [extraction(['data', 'session'], 'token')]],
+        [auth('/login', { method: 'POST' }), [extraction(['data', 'credentialValue'], 'token')]],
         [shop('/orders', { method: 'POST', ...bearer('{{token}}') }), [extraction(['order', 'id'], 'orderId')]],
         [shop('/orders/{{orderId}}', bearer('{{token}}'))],
         [auth('/orders/{{orderId}}', { method: 'DELETE', headers: [{ id: 'h', key: 'Authorization', value: 'Bearer {{token}}', enabled: true }] })],
@@ -415,8 +415,8 @@ test('service: no login canary is stored while live events stay real', async () 
     assert.deepEqual(
         [stored.targetType, stored.targetId, stored.collectionId, stored.name, stored.healthy, stored.totalSteps],
         ['flow', flow.id, null, 'Flow', true, 4]);
-    // "session" and "by" are not sensitive names: the value was found through its use in a credential
-    assert.deepEqual(JSON.parse(stored.steps[0].response.body), { data: { session: '[REDACTED]' } });
+    // "credentialValue" and "by" are not sensitive names: the value was found through its use in a credential
+    assert.deepEqual(JSON.parse(stored.steps[0].response.body), { data: { credentialValue: '[REDACTED]' } });
 
     assert.ok(events.every(e => e.flowId === flow.id));
     assert.ok(events.some(e => e.result.extracted.some((x: any) => x.value === TOKEN)));
@@ -424,10 +424,73 @@ test('service: no login canary is stored while live events stay real', async () 
     assert.deepEqual(states, [{ flowId: flow.id, state: 'running' }, { flowId: flow.id, state: 'completed', runId: result.runId }]);
 });
 
+/** Run login > 500 > `last`, with the login value extracted into t. The flow stops at step 2. */
+const runStoppedFlow = async (last: any, extract = {}, login: any = {}) => {
+    const c = collection('C');
+    const flow = saveFlow(define(
+        [c('/login', { method: 'POST', ...login }), [{ ...extraction(['data', 'credentialValue'], 't'), ...extract }]],
+        [c('/500')],
+        [c('/last', last)],
+    ));
+    const result = await flows.runFlow(flow.id, { mode: 'all' });
+    assert.deepEqual([result.state, ...states(result)], ['error', 'passed', 'failed', 'not-run']);
+    return result;
+};
+
+test('service: a value that a step would use as a credential is redacted even if that step never ran', async () => {
+    await runStoppedFlow(bearer('{{t}}'));
+    assert.ok(!dump().includes('CANARY'), dump());
+    const rowOf = (key: string, value: string) => [{ id: 'h', key, value, enabled: true }];
+    for (const last of [
+        { headers: rowOf('Authorization', 'Bearer {{t}}') },
+        { url: `${base}/last?access_token={{t}}` },
+        { body: { type: 'json', raw: '{"a": 1, "password": {{t}}}' } },
+        { body: { type: 'x-www-form-urlencoded', urlencoded: rowOf('refresh_token', 'x-{{t}}') } },
+    ]) {
+        await runStoppedFlow(last);
+        assert.ok(!dump().includes('CANARY'), JSON.stringify(last));
+    }
+});
+
+test('service: a value marked secret is redacted although no sensitive field uses it', async () => {
+    await runStoppedFlow({}, { secret: true });
+    assert.ok(!dump().includes('CANARY'), dump());
+    // A whole object is secret down to its values
+    await runStoppedFlow({}, { secret: true, path: ['data'] });
+    assert.ok(!dump().includes('CANARY'), dump());
+    const [flow] = flows.getAllFlows();
+    assert.equal(flow.definition.steps.find((s: any) => s.id === 's1').extract[0].secret, true);
+    const order = saveFlow(define([collection('D')(`/orders/${ORDER_ID}`, { ...bearer(TOKEN) }), [{ ...extraction([], 'all'), secret: true }]]));
+    const stored = runs.getRun((await flows.runFlow(order.id, { mode: 'all' })).runId);
+    assert.deepEqual(JSON.parse(stored.steps[0].response.body), { id: '[REDACTED]' });
+});
+
+test('service: marking an extraction as secret while paused covers the value already read', async () => {
+    const c = collection('C');
+    const flow = saveFlow(define([c('/login', { method: 'POST' }), [extraction(['data', 'credentialValue'], 't')]], [c('/two')]));
+    const { done } = await runToPause(flow.id);
+    const edited = structuredClone(flow.definition);
+    edited.steps.find((s: any) => s.id === 's1').extract[0].secret = true;
+    flows.updateFlow({ ...flow, definition: edited });
+    flows.controlFlow(flow.id, 'cancel');
+    await done;
+    assert.ok(!dump().includes('CANARY'), dump());
+});
+
+test('service: an extracted ID stays readable', async () => {
+    const result = await flows.runFlow(saveFlow(orderFlow()).id, { mode: 'all' });
+    const { steps } = runs.getRun(result.runId);
+    assert.ok(steps[1].response.body.includes(`{"id":${ORDER_ID}}`));
+    assert.equal(steps[2].url, `${base}/orders/${ORDER_ID}`);
+    // also when a value is extracted but no credential and no mark makes it secret
+    await runStoppedFlow({ url: `${base}/{{t}}` });
+    assert.ok(dump().includes(TOKEN));
+});
+
 test('service: an extracted value is redacted when it is only part of a credential', async () => {
     const c = collection('C');
     const flow = saveFlow(define(
-        [c('/one'), [extraction(['jwt'], 'part')]],
+        [c('/one'), [extraction(['extra'], 'part')]],
         [c('/two', { headers: [{ id: 'h', key: 'X-Api-Key', value: 'prefix-{{part}}-suffix', enabled: true }] })],
     ));
     await flows.runFlow(flow.id, { mode: 'all' });

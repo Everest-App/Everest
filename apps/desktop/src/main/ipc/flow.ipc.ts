@@ -1,7 +1,6 @@
 import { ipcMain, BrowserWindow } from 'electron';
-import { IPC_CHANNELS } from '@everest/core';
+import { FlowCommand, FlowRunOptions, IPC_CHANNELS } from '@everest/core';
 import { createFlow, getAllFlows, updateFlow, deleteFlow, runFlow, controlFlow, FlowUpdate } from '../services/flow-service';
-import { FlowCommand, FlowRunOptions } from '../runtime/flow-runner';
 
 const broadcast = (channel: string, payload: unknown) =>
     BrowserWindow.getAllWindows().forEach(w => w.webContents.send(channel, payload));

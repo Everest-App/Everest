@@ -16,6 +16,7 @@ const SENSITIVE_HEADERS = new Set([
 ]);
 const SENSITIVE_KEYS = new Set([
     'password', 'passwd', 'secret', 'clientsecret', 'token', 'accesstoken', 'refreshtoken', 'idtoken', 'apikey', 'authorization',
+    'session', 'sessionid', 'sessiontoken', 'jwt',
 ]);
 const SENSITIVE_AUTH: Array<[keyof AuthConfig, string]> = [
     ['bearer', 'token'], ['basic', 'password'], ['apiKey', 'value'], ['oauth2', 'clientSecret'], ['oauth2', 'token'],
@@ -41,7 +42,37 @@ export interface Redactor {
 }
 
 const isSensitiveHeader = (name: unknown) => SENSITIVE_HEADERS.has(String(name).trim().toLowerCase());
-const isSensitiveKey = (key: unknown) => SENSITIVE_KEYS.has(String(key).toLowerCase().replace(/[-_]/g, ''));
+export const isSensitiveKey = (key: unknown) => SENSITIVE_KEYS.has(String(key).toLowerCase().replace(/[-_]/g, ''));
+
+/** Visit every value found in a sensitive field. Header values come with the header name. */
+function visitSensitive({ request, response }: Exchange, visit: (value: unknown, header?: string) => void): void {
+    const visitBody = (body: unknown) => {
+        if (typeof body !== 'string') return;
+        rewriteJson(body, (raw, sensitive) => {
+            if (sensitive) visit(raw[0] === '"' ? JSON.parse(raw) : raw);
+            return undefined;
+        });
+    };
+    const visitHeader = (name: string, value: unknown) => {
+        if (isSensitiveHeader(name)) (Array.isArray(value) ? value : [value]).forEach(item => visit(item, name));
+    };
+    const visitRows = (rows?: KeyValuePair[]) => rows?.forEach(r => { if (isSensitiveKey(r.key)) visit(r.value); });
+
+    if (request) {
+        rewriteUrl(request.url, (value, sensitive) => {
+            if (sensitive) { visit(value); visit(decode(value)); }
+            return value;
+        });
+        request.headers?.forEach(h => visitHeader(h.key, h.value));
+        [request.params, request.body?.formData, request.body?.urlencoded].forEach(visitRows);
+        visitBody(request.body?.raw);
+        for (const [scheme, field] of SENSITIVE_AUTH) visit((request.auth?.[scheme] as any)?.[field]);
+    }
+    if (response) {
+        Object.entries(response.headers ?? {}).forEach(([name, value]) => visitHeader(name, value));
+        visitBody(response.body);
+    }
+}
 
 /** Collect secret variable values plus every value found in a sensitive field. */
 export function collectSecrets(exchanges: Exchange[], variableValues: Iterable<string> = []): Set<string> {
@@ -51,42 +82,28 @@ export function collectSecrets(exchanges: Exchange[], variableValues: Iterable<s
         // An unresolved {{variable}} is a name, not a secret
         if (text && text !== REDACTED && !/^\{\{[^{}]+\}\}$/.test(text)) secrets.add(text);
     };
-    const addBody = (body: unknown) => {
-        if (typeof body !== 'string') return;
-        rewriteJson(body, (raw, sensitive) => {
-            if (sensitive) add(raw[0] === '"' ? JSON.parse(raw) : raw);
-            return undefined;
-        });
-    };
-    const addHeader = (name: string, value: unknown) => {
-        if (!isSensitiveHeader(name)) return;
-        for (const item of Array.isArray(value) ? value : [value]) {
-            add(item);
-            headerCredentials(name, String(item ?? '')).forEach(add);
-        }
-    };
-    const addRows = (rows?: KeyValuePair[]) => rows?.forEach(r => { if (isSensitiveKey(r.key)) add(r.value); });
 
     for (const value of variableValues) add(value);
-    for (const { request, response } of exchanges) {
-        if (request) {
-            rewriteUrl(request.url, (value, sensitive) => {
-                if (sensitive) { add(value); add(decode(value)); }
-                return value;
-            });
-            request.headers?.forEach(h => addHeader(h.key, h.value));
-            [request.params, request.body?.formData, request.body?.urlencoded].forEach(addRows);
-            addBody(request.body?.raw);
-            for (const [scheme, field] of SENSITIVE_AUTH) add((request.auth?.[scheme] as any)?.[field]);
-            const basic = request.auth?.basic;
-            if (basic?.password) add(Buffer.from(`${basic.username}:${basic.password}`).toString('base64'));
-        }
-        if (response) {
-            Object.entries(response.headers ?? {}).forEach(([name, value]) => addHeader(name, value));
-            addBody(response.body);
-        }
+    for (const exchange of exchanges) {
+        visitSensitive(exchange, (value, header) => {
+            add(value);
+            if (header) headerCredentials(header, String(value ?? '')).forEach(add);
+        });
+        const basic = exchange.request?.auth?.basic;
+        if (basic?.password) add(Buffer.from(`${basic.username}:${basic.password}`).toString('base64'));
     }
     return secrets;
+}
+
+/** Names of the {{variables}} that an unresolved request uses in its sensitive fields. */
+export function credentialVariables(template: RequestConfig): Set<string> {
+    const names = new Set<string>();
+    const raw = template.body?.raw;
+    const request = typeof raw === 'string' ? { ...template, body: { ...template.body, raw: quoteTemplates(raw) } } : template;
+    visitSensitive({ request }, value => {
+        for (const [, name] of String(value ?? '').matchAll(/\{\{([\w.-]+)\}\}/g)) names.add(name);
+    });
+    return names;
 }
 
 export function createRedactor(secrets: Iterable<string>): Redactor {
@@ -327,14 +344,18 @@ function childOf(parent: unknown, key: string | number): unknown {
     return parent && typeof parent === 'object' && Object.prototype.hasOwnProperty.call(parent, key) ? (parent as any)[key] : undefined;
 }
 
+/** Put {{variables}} that stand outside quotes into marked strings, so the body can be read as JSON. */
+function quoteTemplates(json: string): string {
+    return json.replace(/"(?:[^"\\]|\\.)*"|\{\{[^{}]+\}\}/g, token => (token[0] === '"' ? token : JSON.stringify(UNQUOTED + token)));
+}
+
 /** Parse the JSON body as typed in the editor, where {{variables}} may stand outside quotes. */
 function parseTemplate(original: string): unknown {
     try {
         return JSON.parse(original);
     } catch {
         try {
-            return JSON.parse(original.replace(/"(?:[^"\\]|\\.)*"|\{\{[^{}]+\}\}/g, token =>
-                (token[0] === '"' ? token : JSON.stringify(UNQUOTED + token))));
+            return JSON.parse(quoteTemplates(original));
         } catch {
             return undefined;
         }

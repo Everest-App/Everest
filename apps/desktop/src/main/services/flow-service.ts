@@ -1,12 +1,12 @@
 import { randomUUID as uuidv4 } from 'crypto';
 import { getDb, markDirty } from '../storage/database';
+import {
+    Flow, FlowCommand, FlowDefinition, FlowExtraction, FlowRunOptions, FlowRunResult, FlowRunStatus, FlowStep, FlowStepResult,
+} from '@everest/core';
 import { CollectionVariableManager } from '../runtime/collection-variable-manager';
 import { EnvironmentManager } from '../runtime/environment-manager';
-import {
-    Flow, FlowCommand, FlowDefinition, FlowExtraction, FlowOutcome, FlowRunner, FlowRunOptions, FlowRunResult, FlowStep,
-    FlowStepResult, orderSteps,
-} from '../runtime/flow-runner';
-import { collectSecrets } from '../utils/redact';
+import { ExtractedValue, FlowOutcome, FlowRunner, orderSteps } from '../runtime/flow-runner';
+import { collectSecrets, credentialVariables } from '../utils/redact';
 import { getCollectionById, getItemWithAncestors } from './collection-service';
 import { getGlobalScope } from './environment-service';
 import { deleteRuns, getSecretValues, isStepHealthy, RunStepInput, saveRun } from './run-service';
@@ -15,7 +15,7 @@ export type FlowUpdate = Pick<Flow, 'id' | 'name' | 'definition'>;
 
 export interface FlowEvents {
     onStep?(event: { flowId: string; result: FlowStepResult }): void;
-    onState?(status: Omit<FlowRunResult, 'steps'>): void;
+    onState?(status: FlowRunStatus): void;
 }
 
 const VARIABLE_NAME = /^[A-Za-z_][\w.-]*$/;
@@ -121,7 +121,7 @@ function validateStep(step: FlowStep): FlowStep {
     return { id: step.id, itemId: step.itemId, next: step.next ?? null, extract };
 }
 
-function validateExtraction({ id, variable, source, path }: FlowExtraction): FlowExtraction {
+function validateExtraction({ id, variable, source, path, secret }: FlowExtraction): FlowExtraction {
     if (typeof id !== 'string' || !id) throw new Error('An extraction needs an ID');
     if (typeof variable !== 'string' || !VARIABLE_NAME.test(variable)) throw new Error(`Invalid variable name "${variable}"`);
     if (source !== 'body' && source !== 'header') throw new Error(`Invalid extraction source for "${variable}"`);
@@ -129,7 +129,7 @@ function validateExtraction({ id, variable, source, path }: FlowExtraction): Flo
     if (!validPath || (source === 'header' && (path.length !== 1 || typeof path[0] !== 'string' || !path[0]))) {
         throw new Error(`Invalid path for "${variable}"`);
     }
-    return { id, variable, source, path: [...path] };
+    return { id, variable, source, path: [...path], ...(secret === true && { secret }) };
 }
 
 const structure = (definition: FlowDefinition) => JSON.stringify(orderSteps(definition).map(s => [s.id, s.itemId]));
@@ -146,6 +146,12 @@ export async function runFlow(flowId: string, options: FlowRunOptions, events: F
     const secretVariables = (runner?: FlowRunner) => collectionIds.flatMap(id => getSecretValues(
         environmentId, getCollectionById(id)?.variables, runner?.getExecutions(), runner?.getAssignedVariables()));
     const initialSecrets = secretVariables();
+    // Read before and after the run, because requests can be edited while it is paused
+    const credentialNames = () => flow.definition.steps.flatMap(s => {
+        const request = getItemWithAncestors(s.itemId)?.item.request;
+        return request ? [...credentialVariables(request)] : [];
+    });
+    const initialNames = credentialNames();
 
     const runner = new FlowRunner(flow.definition, options.mode, {
         getItem: getItemWithAncestors,
@@ -177,7 +183,11 @@ export async function runFlow(flowId: string, options: FlowRunOptions, events: F
                 completedAt,
                 durationMs: completedAt - startedAt,
                 steps,
-                secretValues: [...initialSecrets, ...secretVariables(runner), ...usedAsCredential(runner.getExtractedValues(), steps)],
+                secretValues: [
+                    ...initialSecrets,
+                    ...secretVariables(runner),
+                    ...secretExtractedValues(runner.getExtractedValues(), new Set([...initialNames, ...credentialNames()]), steps),
+                ],
             });
         } catch (error: any) {
             console.error('[Flow] Failed to save run:', error.message);
@@ -213,8 +223,31 @@ function toRunSteps(outcome: FlowOutcome): RunStepInput[] {
     }]));
 }
 
-/** Extracted values that were sent in, or returned as, all or part of a sensitive field. */
-function usedAsCredential(values: string[], steps: RunStepInput[]): string[] {
+/**
+ * Extracted values to redact in the whole run: marked secret, extracted into a variable
+ * that a request of the flow uses as a credential, or part of a credential that was seen.
+ * Other values, such as IDs, stay readable.
+ */
+function secretExtractedValues(extracted: ExtractedValue[], credentialNames: Set<string>, steps: RunStepInput[]): string[] {
     const sensitive = [...collectSecrets(steps)];
-    return values.filter(value => value && sensitive.some(s => s.includes(value)));
+    return extracted
+        .filter(({ variable, value, secret }) =>
+            value && (secret || credentialNames.has(variable) || sensitive.some(s => s.includes(value))))
+        .flatMap(({ value }) => [value, ...leafValues(value)]);
+}
+
+/** Values inside an extracted object or array. The response can hold them with other formatting. */
+function leafValues(value: string): string[] {
+    const collect = (node: unknown): string[] => {
+        if (node && typeof node === 'object') return Object.values(node).flatMap(collect);
+        return typeof node === 'string' ? [node] : [];
+    };
+    if (!/^[[{]/.test(value)) return [];
+    try {
+        // Numbers as written, because large ones would be rounded
+        return collect(JSON.parse(value, (_key, node, context?: { source?: string }) =>
+            (typeof node === 'number' ? context?.source ?? String(node) : node)));
+    } catch {
+        return [];
+    }
 }
