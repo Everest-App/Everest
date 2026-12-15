@@ -18,7 +18,7 @@ export function FlowPanel({ flow }: { flow: Flow }) {
     const { t } = useTranslation();
     const { collections, fetchCollections } = useCollectionStore();
     const { environments, activeEnvironmentId, globalVariables, fetchEnvironments, fetchGlobalVariables } = useEnvironmentStore();
-    const { runs, environmentIds, error, closeFlow, updateDefinition, runFlow, controlFlow, setEnvironment } = useFlowStore();
+    const { runs, environmentIds, error, closeFlow, editRequest, updateDefinition, runFlow, controlFlow, setEnvironment } = useFlowStore();
     const environmentId = environmentOf(flow.id, { environmentIds }, { environments, activeEnvironmentId });
 
     // Requests are only known to be missing once the collections are loaded
@@ -172,16 +172,20 @@ export function FlowPanel({ flow }: { flow: Flow }) {
                                         </span>
                                         <span className={`flow-state ${state}`}>{t(`flows.stepState.${state}`)}</span>
                                     </button>
-                                    {!active && (
-                                        <span className="flow-step-actions">
+                                    <span className="flow-step-actions">
+                                        {entry && (
+                                            <button className="flow-icon-btn" aria-label={t('flows.editRequestOf', { name })} title={t('flows.editRequest')}
+                                                onClick={() => editRequest(entry.item)}><SFIcon name="pencil" size={11} /></button>
+                                        )}
+                                        {!active && (<>
                                             <button className="flow-icon-btn" disabled={i === 0} aria-label={t('flows.moveUp', { name })} title={t('flows.up')}
                                                 onClick={() => update(moveStep(definition, step.id, i - 1))}>↑</button>
                                             <button className="flow-icon-btn" disabled={i === steps.length - 1} aria-label={t('flows.moveDown', { name })} title={t('flows.down')}
                                                 onClick={() => update(moveStep(definition, step.id, i + 1))}>↓</button>
                                             <button className="flow-icon-btn" aria-label={t('flows.removeStep', { name })} title={t('common.remove')}
                                                 onClick={() => update(removeStep(definition, step.id))}><SFIcon name="xmark" size={10} /></button>
-                                        </span>
-                                    )}
+                                        </>)}
+                                    </span>
                                     {warnings.map(warning => <div key={warning} className="flow-warning">{warning}</div>)}
                                 </li>
                             );

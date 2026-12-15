@@ -6362,6 +6362,7 @@ body {
 
 .flow-btn:focus-visible,
 .flow-icon-btn:focus-visible,
+.flow-return:focus-visible,
 .flow-list-open:focus-visible,
 .flow-step-main:focus-visible,
 .flow-picker-item:focus-visible,
@@ -6454,6 +6455,28 @@ body {
 .flow-list-meta {
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+/* Shown above the main area while the panel of an active flow is closed */
+.flow-return {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-sm);
+  padding: 8px 12px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--island);
+  border: 1px solid var(--accent-primary);
+  border-radius: var(--radius-island);
+  box-shadow: var(--shadow-island);
+  cursor: pointer;
+}
+
+.flow-return:hover {
+  background: var(--bg-hover);
 }
 
 /* Panel */

@@ -6,7 +6,7 @@ import { RequestPanel } from '../request/RequestPanel';
 import { ResponsePanel } from '../response/ResponsePanel';
 import { useThemeStore } from '../../store/theme-store';
 import { useRunnerStore } from '../../store/runner-store';
-import { subscribeToFlowEvents, useFlowStore } from '../../store/flow-store';
+import { isActive, subscribeToFlowEvents, useFlowStore } from '../../store/flow-store';
 import { AppIcon } from '../common/AppIcon';
 import { SFIcon } from '../common/SFIcon';
 
@@ -66,9 +66,16 @@ export function MainLayout() {
     const { theme, toggleTheme } = useThemeStore();
     const [protocolMode, setProtocolMode] = useState<ProtocolMode>('http');
     const { isOpen: runnerOpen, openRunner, closeRunner } = useRunnerStore();
-    const openFlow = useFlowStore(state => state.flows.find(f => f.id === state.openFlowId));
+    const { flows, runs, openFlowId, openFlow: showFlow, requestsOpened } = useFlowStore();
+    const openFlow = flows.find(f => f.id === openFlowId);
+    const hiddenFlows = openFlow ? [] : flows.filter(f => isActive(runs[f.id]));
 
     useEffect(() => subscribeToFlowEvents(), []);
+
+    // A request opened from a flow is only visible in HTTP mode
+    useEffect(() => {
+        if (requestsOpened > 0) setProtocolMode('http');
+    }, [requestsOpened]);
 
     // ── Response panel resize state ──
     const [responseHeight, setResponseHeight] = useState(getStoredHeight);
@@ -216,6 +223,13 @@ export function MainLayout() {
                 />
 
                 <div className="main-content">
+                    {hiddenFlows.map(flow => (
+                        <button key={flow.id} className="flow-return" onClick={() => showFlow(flow.id)}>
+                            <SFIcon name="chevron.left" size={10} />
+                            <span className="flow-ellipsis">{t('flows.backTo', { name: flow.name })}</span>
+                            <span className="flow-state">{t(`flows.runState.${runs[flow.id].state}`)}</span>
+                        </button>
+                    ))}
                     {openFlow ? (
                         <Suspense fallback={<PanelFallback />}>
                             <FlowPanel key={openFlow.id} flow={openFlow} />

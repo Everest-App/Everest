@@ -1,7 +1,7 @@
 import React, { useEffect, useCallback } from 'react';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useHistoryStore } from '../../store/history-store';
-import { useTabStore } from '../../store/tab-store';
+import { useFlowStore } from '../../store/flow-store';
 import { SFIcon } from '../common/SFIcon';
 
 const METHOD_COLORS: Record<string, string> = {
@@ -38,7 +38,7 @@ export function HistoryPanel() {
     const timeAgo = useTimeAgo();
     const { entries, loading, searchQuery, fetchHistory, searchHistory, setSearchQuery } =
         useHistoryStore();
-    const { loadRequest } = useTabStore();
+    const openRequest = useFlowStore(state => state.openRequest);
 
     useEffect(() => {
         fetchHistory();
@@ -60,7 +60,7 @@ export function HistoryPanel() {
     );
 
     const handleClick = (entry: typeof entries[0]) => {
-        loadRequest(entry.request);
+        openRequest(entry.request);
     };
 
     return (

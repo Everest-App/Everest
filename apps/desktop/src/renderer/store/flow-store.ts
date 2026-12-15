@@ -1,7 +1,9 @@
 import { create } from 'zustand';
-import { Flow, FlowCommand, FlowDefinition, FlowRunMode, FlowRunStatus, FlowStepResult, RunnerState } from '@everest/core';
+import { v4 as uuidv4 } from 'uuid';
+import { CollectionItem, Flow, FlowCommand, FlowDefinition, FlowRunMode, FlowRunStatus, FlowStepResult, RequestConfig, RunnerState } from '@everest/core';
 import { useEnvironmentStore } from './environment-store';
 import { useRunnerStore } from './runner-store';
+import { useTabStore } from './tab-store';
 
 /** Last run of a flow. It stays available while the panel is closed. */
 export interface FlowRunView {
@@ -18,6 +20,8 @@ interface FlowStore {
     /** Environment chosen per flow; null means none. A flow without an entry uses the active environment. */
     environmentIds: Record<string, string | null>;
     error: string | null;
+    /** Counts the requests that closed the flow panel, so that the layout can show the request editor */
+    requestsOpened: number;
 
     fetchFlows: () => Promise<void>;
     createFlow: (name: string) => Promise<void>;
@@ -26,6 +30,10 @@ interface FlowStore {
     deleteFlow: (id: string) => Promise<void>;
     openFlow: (id: string) => void;
     closeFlow: () => void;
+    /** Open a request in a tab, and close the flow panel that would cover it. */
+    openRequest: (request: RequestConfig, name?: string, collectionId?: string, itemId?: string) => void;
+    /** Open a saved request in a tab that updates exactly this collection item when it is saved. */
+    editRequest: (item: CollectionItem & { request: RequestConfig }) => void;
     runFlow: (id: string, mode: FlowRunMode) => Promise<void>;
     controlFlow: (id: string, command: FlowCommand) => Promise<void>;
     setEnvironment: (id: string, environmentId: string | null) => void;
@@ -73,6 +81,7 @@ export const useFlowStore = create<FlowStore>((set, get) => {
         runs: {},
         environmentIds: {},
         error: null,
+        requestsOpened: 0,
 
         fetchFlows: async () => {
             try {
@@ -117,6 +126,21 @@ export const useFlowStore = create<FlowStore>((set, get) => {
         },
 
         closeFlow: () => set({ openFlowId: null, error: null }),
+
+        openRequest: (request, name, collectionId, itemId) => {
+            useTabStore.getState().loadRequest(request, name, collectionId, itemId);
+            if (get().openFlowId) set(state => ({ openFlowId: null, error: null, requestsOpened: state.requestsOpened + 1 }));
+        },
+
+        editRequest: ({ id, name, collectionId, request }) => {
+            const { tabs } = useTabStore.getState();
+            const linked = tabs.find(tab => tab.savedToCollection?.itemId === id);
+            // loadRequest focuses any tab with the same request ID. History entries and duplicated collections
+            // share that ID, so without a linked tab a new ID prevents saving other content to this item.
+            const shared = !linked && tabs.some(tab => tab.request.id === request.id);
+            get().openRequest(linked?.request ?? (shared ? { ...request, id: uuidv4() } : request), name, collectionId, id);
+            if (linked) useTabStore.getState().setActiveTab(linked.id);
+        },
 
         runFlow: async (id, mode) => {
             set({ error: null });

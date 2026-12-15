@@ -23,6 +23,8 @@ const { registerFlowHandlers } = require('../src/main/ipc/flow.ipc');
 const { IPC_CHANNELS } = require('@everest/core');
 const ui = require('../src/renderer/components/flows/flow-utils');
 const { useFlowStore, environmentOf } = require('../src/renderer/store/flow-store');
+const { useTabStore } = require('../src/renderer/store/tab-store');
+const { useRunnerStore } = require('../src/renderer/store/runner-store');
 const { useEnvironmentStore } = require('../src/renderer/store/environment-store');
 
 let server: http.Server;
@@ -690,4 +692,67 @@ test('ui: the environment of a flow defaults to the active one and never changes
     flow.setEnvironment('f1', 'staging');
     useEnvironmentStore.setState({ environments: [{ id: 'dev' }] });
     assert.equal(environmentOf('f1', useFlowStore.getState(), useEnvironmentStore.getState()), 'dev');
+});
+
+// ── Opening requests from a flow ──
+
+const savedItem = (id: string, request: any = {}, collectionId = 'c1') => ({
+    id, collectionId, name: `Item ${id}`, type: 'request',
+    request: { id: `req-${id}`, method: 'GET', url: `http://saved/${id}`, params: [], headers: [], body: { type: 'none' }, auth: { type: 'none' }, ...request },
+});
+const activeTab = () => useTabStore.getState().tabs.find((tab: any) => tab.id === useTabStore.getState().activeTabId);
+const openPausedFlow = () => {
+    const runs = { f1: { state: 'paused', results: { s1: { stepId: 's1', state: 'passed' } } } };
+    useFlowStore.setState({ flows: [{ id: 'f1', name: 'Flow' }], openFlowId: 'f1', runs });
+    return runs;
+};
+
+test('ui: opening a request closes the flow panel and keeps the paused run', () => {
+    const runs = openPausedFlow();
+    const item = savedItem('a');
+    useFlowStore.getState().openRequest(item.request, item.name, item.collectionId, item.id);
+    assert.equal(useFlowStore.getState().openFlowId, null);
+    assert.deepEqual(useFlowStore.getState().runs, runs);
+    assert.equal(activeTab().request.url, 'http://saved/a');
+    assert.deepEqual(activeTab().savedToCollection, { collectionId: 'c1', itemId: 'a' });
+});
+
+test('ui: opening a request leaves an open runner panel alone', () => {
+    useFlowStore.setState({ openFlowId: null });
+    useRunnerStore.setState({ isOpen: true });
+    useFlowStore.getState().openRequest(savedItem('b').request);
+    assert.equal(useRunnerStore.getState().isOpen, true);
+    useRunnerStore.setState({ isOpen: false });
+});
+
+test('ui: editing the request of a step returns to its tab with unsaved changes', () => {
+    openPausedFlow();
+    const item = savedItem('c');
+    useFlowStore.getState().editRequest(item);
+    const { id } = activeTab();
+    useTabStore.getState().updateUrl('http://unsaved/c');
+    useTabStore.getState().addTab();
+
+    useFlowStore.setState({ openFlowId: 'f1' });
+    useFlowStore.getState().editRequest(item);
+    assert.equal(useFlowStore.getState().openFlowId, null);
+    assert.equal(activeTab().id, id);
+    assert.equal(activeTab().request.url, 'http://unsaved/c');
+});
+
+test('ui: editing a request never links a tab that holds other content', () => {
+    // A history entry has the request ID of the saved request, but its secrets are redacted
+    const item = savedItem('d');
+    useTabStore.getState().loadRequest({ ...item.request, url: 'http://history/[REDACTED]' });
+    const historyTab = activeTab();
+    useFlowStore.getState().editRequest(item);
+    assert.equal(activeTab().request.url, 'http://saved/d');
+    assert.deepEqual(activeTab().savedToCollection, { collectionId: 'c1', itemId: 'd' });
+    assert.equal(useTabStore.getState().tabs.find((tab: any) => tab.id === historyTab.id).savedToCollection, undefined);
+
+    // Requests in a duplicated collection share the request ID of the original
+    const copy = savedItem('d-copy', { id: item.request.id }, 'c2');
+    useFlowStore.getState().editRequest(copy);
+    assert.equal(activeTab().request.url, 'http://saved/d-copy');
+    assert.deepEqual(activeTab().savedToCollection, { collectionId: 'c2', itemId: 'd-copy' });
 });
