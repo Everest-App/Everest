@@ -6461,6 +6461,10 @@ body {
   min-width: 0;
 }
 
+.runner-page-header-left:has(.flow-ellipsis) > :not(.flow-ellipsis) {
+  flex-shrink: 0;
+}
+
 .flow-controls {
   display: flex;
   align-items: center;
