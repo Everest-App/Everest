@@ -21,6 +21,7 @@ const { isStepHealthy } = runs;
 const flows = require('../src/main/services/flow-service');
 const { registerFlowHandlers } = require('../src/main/ipc/flow.ipc');
 const { IPC_CHANNELS } = require('@everest/core');
+const ui = require('../src/renderer/components/flows/flow-utils');
 
 let server: http.Server;
 let base = '';
@@ -607,4 +608,58 @@ test('ipc: flow channels work end to end', async () => {
     await invoke('FLOWS_CONTROL', flow.id, 'cancel'); // no active run: nothing happens
     await invoke('FLOWS_DELETE', flow.id);
     assert.deepEqual(await invoke('FLOWS_GET_ALL'), []);
+});
+
+// ── Part 4: UI logic ─────────────────────────────────────────────
+
+test('ui: steps are added, moved and removed through their links', () => {
+    const ids = (d: any) => ui.orderedSteps(d).map((s: any) => s.id);
+    const definition = define(['i1'], ['i2'], ['i3']);
+    assert.deepEqual(ids(definition), ['s1', 's2', 's3']);
+    assert.deepEqual(ids(ui.moveStep(definition, 's3', 0)), ['s3', 's1', 's2']);
+    assert.deepEqual(ids(ui.moveStep(definition, 's1', 99)), ['s2', 's3', 's1']);
+    assert.deepEqual(ids(ui.removeStep(definition, 's2')), ['s1', 's3']);
+    const added = ui.addStep(ui.addStep({ version: 1, start: null, steps: [] }, 'i1'), 'i1');
+    assert.equal(new Set(ids(added)).size, 2);
+    // Every result is a definition the service accepts
+    for (const d of [ui.moveStep(definition, 's3', 0), ui.removeStep(definition, 's1'), added]) saveFlow(d);
+    assert.deepEqual(ui.removeStep(define(['i1']), 's1'), { version: 1, start: null, steps: [] });
+});
+
+test('ui: suggested variable names come from the last key and are valid', () => {
+    for (const [path, name] of [
+        [['data', 'id'], 'id'], [['items', 0], 'items'], [['a', 0, 'order id'], 'order_id'], [['1st'], '_1st'], [[0], 'value'], [['$x'], '_x'], [['X-Order'], 'X-Order'],
+    ] as const) assert.equal(ui.suggestVariableName(path), name);
+});
+
+test('ui: used variables come from active fields only', () => {
+    const used = ui.usedVariables(request({
+        url: '{{base}}/{{$guid}}/{{id}}', preRequestScript: '{{script}}',
+        headers: [{ id: '1', key: 'A', value: '{{on}}', enabled: true }, { id: '2', key: 'B', value: '{{off}}', enabled: false }],
+        auth: { type: 'bearer', bearer: { token: '{{tok}}' }, basic: { username: '{{stale}}', password: '' } },
+        body: { type: 'json', raw: '{"a":{{raw}}}', formData: [{ id: '3', key: 'x', value: '{{form}}', enabled: true }] },
+    }));
+    assert.deepEqual([...used].sort(), ['base', 'id', 'on', 'raw', 'tok']);
+});
+
+test('ui: secret extractions are found by mark, key and use as a credential', () => {
+    const secret = (e: any, requests: any[] = []) => ui.isSecretExtraction(e, requests);
+    assert.equal(secret(extraction(['order', 'id'], 'orderId')), false);
+    assert.equal(secret({ ...extraction(['x']), secret: true }), true);
+    assert.equal(secret(extraction(['data', 'access_token', 0])), true);
+    assert.equal(secret(extraction(['Set-Cookie'], 'v', 'header')), true);
+    assert.equal(secret(extraction(['x'], 't'), [request(bearer('{{t}}'))]), true);
+    assert.equal(secret(extraction(['x'], 't'), [request({ url: '{{t}}' })]), false);
+});
+
+test('ui: large integers are shown with every digit', () => {
+    assert.equal(String(ui.parseForDisplay(`{"id":${ORDER_ID}}`).value.id), ORDER_ID);
+    assert.equal(ui.parseForDisplay('<html>').isJson, false);
+});
+
+test('ui: the step that Next sends is the first one without a result', () => {
+    const definition = define(['i1'], ['i2']);
+    assert.equal(ui.nextStep(definition, {}).id, 's1');
+    assert.equal(ui.nextStep(definition, { s1: { state: 'passed' } }).id, 's2');
+    assert.equal(ui.nextStep(definition, { s1: { state: 'passed' }, s2: { state: 'passed' } }), undefined);
 });

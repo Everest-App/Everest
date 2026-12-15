@@ -6,6 +6,7 @@ import { RequestPanel } from '../request/RequestPanel';
 import { ResponsePanel } from '../response/ResponsePanel';
 import { useThemeStore } from '../../store/theme-store';
 import { useRunnerStore } from '../../store/runner-store';
+import { subscribeToFlowEvents, useFlowStore } from '../../store/flow-store';
 import { AppIcon } from '../common/AppIcon';
 import { SFIcon } from '../common/SFIcon';
 
@@ -14,6 +15,7 @@ const GraphQLPanel = lazy(() => import('../protocols/GraphQLPanel').then(m => ({
 const WebSocketPanel = lazy(() => import('../protocols/WebSocketPanel').then(m => ({ default: m.WebSocketPanel })));
 const SSEPanel = lazy(() => import('../protocols/SSEPanel').then(m => ({ default: m.SSEPanel })));
 const MockServerPanel = lazy(() => import('../mock/MockServerPanel').then(m => ({ default: m.MockServerPanel })));
+const FlowPanel = lazy(() => import('../flows/FlowPanel').then(m => ({ default: m.FlowPanel })));
 const RunnerPanel = lazy(() => import('../runner/RunnerPanel').then(m => ({ default: m.RunnerPanel })));
 
 type ProtocolMode = 'http' | 'graphql' | 'websocket' | 'sse' | 'mock';
@@ -64,6 +66,9 @@ export function MainLayout() {
     const { theme, toggleTheme } = useThemeStore();
     const [protocolMode, setProtocolMode] = useState<ProtocolMode>('http');
     const { isOpen: runnerOpen, openRunner, closeRunner } = useRunnerStore();
+    const openFlow = useFlowStore(state => state.flows.find(f => f.id === state.openFlowId));
+
+    useEffect(() => subscribeToFlowEvents(), []);
 
     // ── Response panel resize state ──
     const [responseHeight, setResponseHeight] = useState(getStoredHeight);
@@ -211,7 +216,11 @@ export function MainLayout() {
                 />
 
                 <div className="main-content">
-                    {runnerOpen ? (
+                    {openFlow ? (
+                        <Suspense fallback={<PanelFallback />}>
+                            <FlowPanel key={openFlow.id} flow={openFlow} />
+                        </Suspense>
+                    ) : runnerOpen ? (
                         <Suspense fallback={<PanelFallback />}>
                             <RunnerPanel onClose={closeRunner} />
                         </Suspense>

@@ -3,12 +3,13 @@ import { useTranslation } from '../../i18n/useTranslation';
 import { HistoryPanel } from '../history/HistoryPanel';
 import { CollectionPanel } from '../collections/CollectionPanel';
 import { EnvironmentPanel } from '../environments/EnvironmentPanel';
+import { FlowListPanel } from '../flows/FlowListPanel';
 import { appEvents, NAVIGATE_TO_VARIABLE } from '../../utils/event-bus';
 import { SFIcon } from '../common/SFIcon';
 
 const ImportExportModal = lazy(() => import('../import-export/ImportExportModal').then(m => ({ default: m.ImportExportModal })));
 
-type SidebarTab = 'collections' | 'environments' | 'history';
+type SidebarTab = 'collections' | 'environments' | 'history' | 'flows';
 
 interface SidebarProps {
     onOpenRunner: (collectionId?: string, folderId?: string, folderName?: string) => void;
@@ -42,6 +43,8 @@ export function Sidebar({ onOpenRunner }: SidebarProps) {
                     onClick={() => setActiveTab('environments')}>{t('sidebar.environments')}</button>
                 <button className={`sidebar-tab ${activeTab === 'history' ? 'active' : ''}`}
                     onClick={() => setActiveTab('history')}>{t('sidebar.history')}</button>
+                <button className={`sidebar-tab ${activeTab === 'flows' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('flows')}>{t('sidebar.flows')}</button>
             </div>
 
             {activeTab === 'collections' && (
@@ -64,6 +67,7 @@ export function Sidebar({ onOpenRunner }: SidebarProps) {
                     <EnvironmentPanel highlightVarName={highlightVarName} />
                 )}
                 {activeTab === 'history' && <HistoryPanel />}
+                {activeTab === 'flows' && <FlowListPanel />}
             </div>
 
             {showImportExport && (

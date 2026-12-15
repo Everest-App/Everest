@@ -41,7 +41,7 @@ export interface Redactor {
     response(response: ResponseData): ResponseData;
 }
 
-const isSensitiveHeader = (name: unknown) => SENSITIVE_HEADERS.has(String(name).trim().toLowerCase());
+export const isSensitiveHeader = (name: unknown) => SENSITIVE_HEADERS.has(String(name).trim().toLowerCase());
 export const isSensitiveKey = (key: unknown) => SENSITIVE_KEYS.has(String(key).toLowerCase().replace(/[-_]/g, ''));
 
 /** Visit every value found in a sensitive field. Header values come with the header name. */
@@ -90,7 +90,7 @@ export function collectSecrets(exchanges: Exchange[], variableValues: Iterable<s
             if (header) headerCredentials(header, String(value ?? '')).forEach(add);
         });
         const basic = exchange.request?.auth?.basic;
-        if (basic?.password) add(Buffer.from(`${basic.username}:${basic.password}`).toString('base64'));
+        if (basic?.password) add(toBase64(`${basic.username}:${basic.password}`));
     }
     return secrets;
 }
@@ -198,6 +198,17 @@ function decode(value: string): string {
     try { return decodeURIComponent(value); } catch { return value; }
 }
 
+// Web APIs instead of Buffer, because the renderer uses this module too
+const toBase64 = (text: string) => btoa(Array.from(new TextEncoder().encode(text), byte => String.fromCharCode(byte)).join(''));
+
+function fromBase64(encoded: string): string {
+    try {
+        return new TextDecoder().decode(Uint8Array.from(atob(encoded), char => char.charCodeAt(0)));
+    } catch {
+        return '';
+    }
+}
+
 /** A secret as it can appear in text: plain, URL-encoded, form-encoded and JSON-escaped. */
 function writtenForms(secret: string): string[] {
     const forms = [secret, new URLSearchParams([['', secret]]).toString().slice(1), JSON.stringify(secret).slice(1, -1)];
@@ -217,7 +228,7 @@ function headerCredentials(name: string, value: string): string[] {
     const [, scheme, credential] = /^(\S+)\s+(.+)$/.exec(value) ?? [];
     if (!header.endsWith('authorization') || !credential) return [];
     if (scheme.toLowerCase() !== 'basic') return [credential];
-    const decoded = Buffer.from(credential, 'base64').toString('utf8');
+    const decoded = fromBase64(credential);
     return decoded.includes(':') ? [credential, decoded.slice(decoded.indexOf(':') + 1)] : [credential];
 }
 

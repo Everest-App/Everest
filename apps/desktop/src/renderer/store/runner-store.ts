@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { RunnerConfig, RunnerResult, RunnerItemResult, CsvParseResult } from '@everest/core';
+import { useFlowStore } from './flow-store';
 
 interface RunnerStore {
     // State
@@ -86,6 +87,7 @@ export const useRunnerStore = create<RunnerStore>((set, get) => ({
     csvError: null,
 
     openRunner: (collectionId?: string, folderId?: string, folderName?: string) => {
+        useFlowStore.getState().closeFlow();
         set({
             isOpen: true,
             collectionId: collectionId || null,

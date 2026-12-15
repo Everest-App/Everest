@@ -165,6 +165,11 @@ test('redact: the credential inside an authorization header is a secret of its o
     const basic = request({ auth: { type: 'basic', basic: { username: 'bob', password: 'CANARY-pw' } } });
     const encoded = Buffer.from('bob:CANARY-pw').toString('base64');
     assert.equal(createRedactor(collectSecrets([{ request: basic }])).text(`got ${encoded}`), `got ${REDACTED}`);
+    const unicode = Buffer.from('bób:pässwörd').toString('base64');
+    const typed = request({ auth: { type: 'basic', basic: { username: 'bób', password: 'pässwörd' } } });
+    assert.ok(collectSecrets([{ request: typed }]).has(unicode));
+    assert.ok(collectSecrets([{ request: request({ headers: [row('Authorization', `Basic ${unicode}`)] }) }]).has('pässwörd'));
+    assert.doesNotThrow(() => collectSecrets([{ request: request({ headers: [row('Authorization', 'Basic ***')] }) }]));
 });
 
 test('redact: URLs are edited as strings', () => {
