@@ -255,6 +255,7 @@ export interface FlowStep {
     itemId: string; // reference to collection_items.id, never a copy
     next: string | null; // the only source of order; array position has no meaning
     extract: FlowExtraction[];
+    ignore?: (string | null)[][]; // response paths left out of the baseline comparison; null is any array element
 }
 
 export interface FlowDefinition {
@@ -303,6 +304,41 @@ export interface FlowRunStatus {
 
 export interface FlowRunResult extends FlowRunStatus {
     steps: FlowStepResult[]; // in flow order, including steps that did not run
+}
+
+// ─── Flow Baselines ──────────────────────────────────────────────
+/** structure: the API changed; value: other data; expected: normal between runs, such as IDs and timestamps */
+export type ResponseChangeLevel = 'structure' | 'value' | 'expected';
+export type ResponseChangeKind = 'status' | 'content-type' | 'added' | 'removed' | 'type' | 'value' | 'length' | 'text';
+
+/** One difference between two stored, redacted responses. */
+export interface ResponseChange {
+    level: ResponseChangeLevel;
+    kind: ResponseChangeKind;
+    path: (string | null)[]; // null is any array element; empty for status, content type and the whole body
+    before?: string; // JSON text of at most 200 characters; absent when added
+    after?: string; // absent when removed
+}
+
+export interface FlowStepComparison {
+    stepId: string;
+    status: 'changed' | 'same' | 'new' | 'not-compared'; // changed: at least one structure change
+    reason?: 'not-run' | 'no-response' | 'body-omitted' | 'too-deep'; // set when not compared
+    changes: ResponseChange[]; // sorted by level
+    omitted: number; // changes cut from the list
+    ignored: number; // changes below an ignored path
+}
+
+export interface FlowComparison {
+    state: 'compared' | 'is-baseline' | 'no-baseline' | 'baseline-missing' | 'run-not-saved';
+    baseline?: { runId: string; startedAt: number }; // set when compared
+    canAccept: boolean; // healthy and not the baseline
+    steps: FlowStepComparison[]; // in flow order; empty unless compared
+}
+
+export interface AcceptBaselineResult {
+    accepted: boolean;
+    reason?: 'run-not-saved' | 'other-flow' | 'not-healthy';
 }
 
 // ─── Collection Management (Drag & Drop, Save-to-Folder) ─────────

@@ -11,6 +11,7 @@ export type {
   RunnerConfig, RunnerItemResult, RunnerResult,
   FlowExtraction, FlowStep, FlowDefinition, Flow, FlowStepState, FlowRunMode, FlowCommand,
   FlowRunOptions, FlowStepResult, FlowRunStatus, FlowRunResult,
+  ResponseChangeLevel, ResponseChangeKind, ResponseChange, FlowStepComparison, FlowComparison, AcceptBaselineResult,
   MoveItemRequest, SaveToFolderMetadata,
   GraphQLRequest, GraphQLResponse, GraphQLSchemaField, GraphQLIntrospection,
   WebSocketMessage, WebSocketConfig, SSEEvent, SSEConfig,
