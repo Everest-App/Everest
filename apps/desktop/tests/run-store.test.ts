@@ -2,12 +2,19 @@
  * Run store: secret redaction, run persistence and history wiring.
  * Run with: npm run test:unit (from apps/desktop)
  */
-import '../features/support/db-mock';
-import { test } from 'node:test';
+import { initTestDb, getTestDb } from '../features/support/db-mock';
+import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import initSqlJs from 'sql.js';
 
 // Loaded with require so the electron/database mocks above are already installed.
 const { REDACTED, collectSecrets, createRedactor } = require('../src/main/utils/redact');
+const runs = require('../src/main/services/run-service');
+const { createEnvironment, updateEnvironment, setGlobalVariables } = require('../src/main/services/environment-service');
+
+beforeEach(() => initTestDb());
 
 const row = (key: string, value: string, id = key) => ({ id, key, value, enabled: true });
 const request = (overrides: any = {}) => ({
@@ -149,4 +156,159 @@ test('redact: sensitive fields keep the original template text', () => {
     assert.deepEqual(out.headers.map((h: any) => h.value), ['Bearer {{tok}}', 'x', REDACTED]);
     assert.deepEqual(out.auth.basic, { username: 'bob', password: '{{password}}' });
     assert.equal(out.body.raw, `{"password":"{{pw}}","pin":1,"token":{{num}},"secret":"${REDACTED}"}`);
+});
+
+// ── Part 2: storage ──────────────────────────────────────────────
+
+const select = (sql: string) => getTestDb().exec(sql)[0]?.values ?? [];
+const count = (table: string) => select(`SELECT COUNT(*) FROM ${table}`)[0][0];
+const dump = () => JSON.stringify(['runs', 'run_steps', 'history'].map(table => select(`SELECT * FROM ${table}`)));
+const orphans = () => select('SELECT COUNT(*) FROM run_steps WHERE run_id NOT IN (SELECT id FROM runs)')[0][0];
+
+const step = (overrides: any = {}) => ({
+    itemId: 'i1', itemName: 'Item', iteration: 0, request: request(), response: response('{"ok":true}'),
+    testResults: [], passed: true, duration: 5, ...overrides,
+});
+const failedStep = () => step({ response: response('', { status: 500 }) });
+const runInput = (overrides: any = {}) => ({
+    targetType: 'collection', targetId: 'c1', collectionId: 'c1', environmentId: null, name: 'Run', state: 'completed',
+    iterations: 1, startedAt: 1000, completedAt: 1100, durationMs: 100, steps: [step()], ...overrides,
+});
+/** Make the nth insert into run_steps fail. */
+const failInsert = (nth: number) => {
+    const db: any = getTestDb();
+    const run = db.run;
+    let seen = 0;
+    db.run = function (sql: string, ...args: any[]) {
+        if (/INSERT INTO run_steps/.test(sql) && ++seen === nth) throw new Error('disk full');
+        return run.call(this, sql, ...args);
+    };
+};
+
+test('runs: a run is stored with its steps and reads back', () => {
+    const id = runs.saveRun(runInput({
+        steps: [
+            step({ request: request({ method: 'POST', preRequestScript: 'SCRIPT', testScript: 'SCRIPT' }), consoleOutput: ['CONSOLE'], csvVariables: { row: 'CSVROW' }, testResults: [{ name: 'ok', passed: true, stack: 'x' }] }),
+            step({ response: undefined, passed: false, error: 'Error: refused' }),
+        ],
+    }));
+    const run = runs.getRun(id);
+    assert.deepEqual(
+        [run.targetType, run.targetId, run.collectionId, run.environmentId, run.state, run.healthy, run.totalSteps, run.passedSteps, run.failedSteps, run.startedAt, run.completedAt, run.durationMs],
+        ['collection', 'c1', 'c1', null, 'completed', false, 2, 1, 1, 1000, 1100, 100]);
+    const [first, second] = run.steps;
+    assert.deepEqual([first.seq, first.method, first.status, first.healthy, first.error, first.bodyOmitted], [0, 'POST', 200, true, null, false]);
+    assert.deepEqual(first.assertions, [{ name: 'ok', passed: true }]);
+    assert.equal(first.response.body, '{"ok":true}');
+    assert.deepEqual([second.seq, second.status, second.response, second.healthy, second.error], [1, null, null, false, 'Error: refused']);
+    assert.ok(!/SCRIPT|CONSOLE|CSVROW/.test(dump()));
+    assert.equal(runs.getRun('missing'), null);
+});
+
+test('runs: a token is redacted in the step that returns it and in the step that echoes it', () => {
+    const input = freeze(runInput({
+        steps: [
+            step({ response: response('{"echo":"CANARY-tok","accessToken":"CANARY-tok"}') }),
+            step({
+                request: request({ url: 'http://api.test/CANARY-tok' }), response: response('{"you_sent":["CANARY-tok"]}'), passed: false,
+                error: 'bad CANARY-tok', testResults: [{ name: 'has CANARY-tok', passed: false, error: 'got CANARY-tok' }],
+            }),
+        ],
+    }));
+    const { steps } = runs.getRun(runs.saveRun(input));
+    assert.ok(!dump().includes('CANARY'));
+    assert.deepEqual(JSON.parse(steps[0].response.body), { echo: REDACTED, accessToken: REDACTED });
+    assert.deepEqual(JSON.parse(steps[1].response.body), { you_sent: [REDACTED] });
+    assert.deepEqual(steps[1].assertions, [{ name: `has ${REDACTED}`, passed: false, error: `got ${REDACTED}` }]);
+});
+
+test('runs: secret variable values come from enabled variables in every scope', () => {
+    const variable = (key: string, value: string, extra = {}) => ({ id: key, key, value, enabled: true, secret: true, ...extra });
+    const env = createEnvironment('e');
+    updateEnvironment({ ...env, variables: [variable('a', 'env-secret'), variable('off', 'disabled-x', { enabled: false }), variable('plain', 'plain-x', { secret: false })] });
+    setGlobalVariables([variable('g', 'global-secret')]);
+    const values = runs.getSecretValues(env.id, [variable('c', 'pre-{{plain}}')]);
+    assert.deepEqual(new Set(values), new Set(['env-secret', 'global-secret', 'pre-{{plain}}', 'pre-plain-x']));
+    assert.deepEqual(runs.getSecretValues(null), ['global-secret']);
+});
+
+test('runs: health needs a completed state and an assertion or a 2xx/3xx status', () => {
+    const healthy = (overrides: any) => runs.getRun(runs.saveRun(runInput(overrides))).healthy;
+    const passing = [{ name: 'is 401', passed: true }];
+    assert.equal(healthy({}), true);
+    assert.equal(healthy({ steps: [failedStep()] }), false);
+    assert.equal(healthy({ steps: [step({ response: response('', { status: 401 }), testResults: passing })] }), true);
+    assert.equal(healthy({ steps: [step(), failedStep()] }), false);
+    assert.equal(healthy({ steps: [] }), false);
+    assert.equal(healthy({ state: 'cancelled' }), false);
+    assert.equal(healthy({ state: 'error' }), false);
+});
+
+test('runs: a response body over 1 MiB is omitted and keeps its size', () => {
+    const limit = 1024 * 1024;
+    // Two bytes per character, so the limit is measured in bytes
+    const over = 'é'.repeat(limit / 2) + 'x';
+    const id = runs.saveRun(runInput({
+        steps: [step({ response: response('x'.repeat(limit)) }), step({ response: response(over, { size: limit + 1 }) })],
+    }));
+    const { steps } = runs.getRun(id);
+    assert.deepEqual(steps.map((s: any) => [s.bodyOmitted, s.response.body.length, s.response.size]), [[false, limit, limit], [true, 0, limit + 1]]);
+});
+
+test('runs: retention keeps the newest 50 plus the newest healthy run', () => {
+    const healthyId = runs.saveRun(runInput({ startedAt: 1 }));
+    runs.saveRun(runInput({ startedAt: 1, environmentId: 'other' }));
+    runs.saveRun(runInput({ startedAt: 1, targetType: 'folder' }));
+    for (let i = 0; i < 60; i++) runs.saveRun(runInput({ startedAt: 100 + i, steps: [failedStep(), failedStep()] }));
+
+    const kept = select("SELECT id, started_at FROM runs WHERE target_type = 'collection' AND environment_id IS NULL ORDER BY started_at");
+    assert.equal(kept.length, 51);
+    assert.deepEqual([kept[0][0], kept[1][1], kept[50][1]], [healthyId, 110, 159]);
+    assert.equal(runs.getLastHealthyRun('collection', 'c1', null).id, healthyId);
+    assert.equal(runs.getLastHealthyRun('collection', 'c1', null).steps.length, 1);
+    assert.equal(orphans(), 0);
+    assert.equal(count('runs'), 53);
+    assert.equal(count('run_steps'), 50 * 2 + 3);
+});
+
+test('runs: healthy runs are looked up per environment, newest first', () => {
+    const a = runs.saveRun(runInput({ environmentId: 'a', startedAt: 1 }));
+    const b = runs.saveRun(runInput({ environmentId: 'a', startedAt: 2 }));
+    runs.saveRun(runInput({ environmentId: 'a', startedAt: 3, steps: [failedStep()] }));
+    assert.equal(runs.getLastHealthyRun('collection', 'c1', 'a').id, b);
+    assert.equal(runs.getLastHealthyRun('collection', 'c1', null), null);
+    const listed = runs.listRuns('collection', 'c1', 5);
+    assert.deepEqual(listed.map((r: any) => r.startedAt), [3, 2, 1]);
+    assert.equal(listed[2].id, a);
+    assert.equal(runs.listRuns('collection', 'c1', 1).length, 1);
+    assert.deepEqual(runs.listRuns('folder', 'c1', 5), []);
+});
+
+test('runs: a failed save leaves no partial rows and later saves work', () => {
+    const before = runs.saveRun(runInput());
+    failInsert(2);
+    assert.throws(() => runs.saveRun(runInput({ steps: [step(), step()] })), /disk full/);
+    assert.deepEqual([count('runs'), count('run_steps')], [1, 1]);
+    runs.saveRun(runInput());
+    assert.equal(count('runs'), 2);
+    assert.ok(runs.getRun(before));
+});
+
+test('runs: deleteAllRuns removes runs and steps', () => {
+    runs.saveRun(runInput());
+    runs.deleteAllRuns();
+    assert.deepEqual([count('runs'), count('run_steps')], [0, 0]);
+});
+
+test('migration: 005 keeps existing history rows unchanged', async () => {
+    const dir = path.join(__dirname, '../src/main/storage/migrations');
+    const db = new (await initSqlJs()).Database();
+    for (const file of fs.readdirSync(dir).sort()) {
+        if (file === '005-runs.sql') {
+            db.run("INSERT INTO history (id, timestamp, method, url, request_json, response_json, status, duration_ms) VALUES ('h1', 1, 'GET', 'u', '{}', '{}', 200, 5)");
+        }
+        db.run(fs.readFileSync(path.join(dir, file), 'utf-8'));
+    }
+    assert.deepEqual(db.exec('SELECT id, url, collection_item_id FROM history')[0].values, [['h1', 'u', null]]);
+    db.close();
 });
