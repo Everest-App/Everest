@@ -186,7 +186,7 @@ export function deleteAllRuns(): void {
 }
 
 /** `passed` alone accepts a 500 that has no assertions. */
-function isStepHealthy(step: RunStepInput): boolean {
+export function isStepHealthy(step: Pick<RunStepInput, 'passed' | 'testResults' | 'response'>): boolean {
     const status = step.response?.status ?? 0;
     return step.passed && (step.testResults.length > 0 || (status >= 200 && status < 400));
 }

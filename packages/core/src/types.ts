@@ -496,6 +496,18 @@ export interface ElectronAPI {
     removeRunnerProgressListener: () => void;
     onRunnerItemResult: (callback: (item: RunnerItemResult) => void) => void;
     removeRunnerItemResultListener: () => void;
+    // Flows
+    getFlows: () => Promise<Flow[]>;
+    createFlow: (name: string) => Promise<Flow>;
+    updateFlow: (flow: Pick<Flow, 'id' | 'name' | 'definition'>) => Promise<Flow>;
+    deleteFlow: (id: string) => Promise<void>;
+    /** Resolves when the run ends; step mode waits for commands in between. */
+    runFlow: (flowId: string, options: FlowRunOptions) => Promise<FlowRunResult>;
+    controlFlow: (flowId: string, command: FlowCommand) => Promise<void>;
+    onFlowStepResult: (callback: (event: { flowId: string; result: FlowStepResult }) => void) => void;
+    removeFlowStepResultListener: () => void;
+    onFlowState: (callback: (status: FlowRunStatus) => void) => void;
+    removeFlowStateListener: () => void;
     // GraphQL
     sendGraphQL: (req: GraphQLRequest) => Promise<GraphQLResponse>;
     introspectGraphQL: (url: string, headers: KeyValuePair[]) => Promise<GraphQLIntrospection>;

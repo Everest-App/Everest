@@ -39,6 +39,15 @@ export const IPC_CHANNELS = {
     RUNNER_RESUME: 'runner:resume',
     RUNNER_STATUS: 'runner:status',
     RUNNER_EXPORT: 'runner:export',
+    // Flows
+    FLOWS_GET_ALL: 'flows:getAll',
+    FLOWS_CREATE: 'flows:create',
+    FLOWS_UPDATE: 'flows:update',
+    FLOWS_DELETE: 'flows:delete',
+    FLOWS_RUN: 'flows:run',
+    FLOWS_CONTROL: 'flows:control',
+    FLOWS_STEP_RESULT: 'flows:step-result',
+    FLOWS_STATE: 'flows:state',
     // GraphQL
     GRAPHQL_SEND: 'graphql:send',
     GRAPHQL_INTROSPECT: 'graphql:introspect',
