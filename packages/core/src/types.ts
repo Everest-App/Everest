@@ -255,7 +255,7 @@ export interface FlowStep {
     itemId: string; // reference to collection_items.id, never a copy
     next: string | null; // the only source of order; array position has no meaning
     extract: FlowExtraction[];
-    ignore?: (string | null)[][]; // response paths left out of the baseline comparison; null is any array element
+    ignore?: (string | null)[][]; // response paths left out of the baseline comparison; null is any array element or UUID key
 }
 
 export interface FlowDefinition {
@@ -315,7 +315,7 @@ export type ResponseChangeKind = 'status' | 'content-type' | 'added' | 'removed'
 export interface ResponseChange {
     level: ResponseChangeLevel;
     kind: ResponseChangeKind;
-    path: (string | null)[]; // null is any array element; empty for status, content type and the whole body
+    path: (string | null)[]; // null is any array element or UUID key; empty for status, content type and the whole body
     before?: string; // JSON text of at most 200 characters; absent when added
     after?: string; // absent when removed
 }

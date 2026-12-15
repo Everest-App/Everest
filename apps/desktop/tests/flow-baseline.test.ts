@@ -114,6 +114,18 @@ test('diff: an empty array reports only its length', () => {
     assert.deepEqual(diff([{ l: [] }], [{ l: [{ a: 1 }] }]), []);
 });
 
+test('diff: object keys that are UUIDs are compared like array elements', () => {
+    const byId = (count: number, user: any) => ({ users: Object.fromEntries(Array.from({ length: count }, () => [randomUUID(), user])) });
+    assert.deepEqual(diff(byId(2, { name: 'a' }), byId(2, { name: 'b' })), []);
+    assert.deepEqual(diff(byId(1, { name: 'a' }), byId(3, { name: 'b' })), ['value length users']);
+    assert.deepEqual(diff(byId(0, {}), byId(2, { name: 'b' })), ['value length users']);
+    assert.deepEqual(diff(byId(9, { name: 'a' }), byId(9, { fullName: 'a' })), ['structure removed users.[].name', 'structure added users.[].fullName']);
+    assert.deepEqual(diff([byId(1, 1)], [byId(2, '1')]), ['structure type [].users.[]']);
+    // Other keys of the same object are still compared by name
+    assert.deepEqual(diff({ [randomUUID()]: 1, total: 1 }, { [randomUUID()]: 1, total: '1' }), ['structure type total']);
+    assert.equal(compare(byId(1, { name: 'a' }), byId(1, {}), [['users', null, 'name']]).status, 'same');
+});
+
 test('diff: redacted values are skipped, but their keys still count', () => {
     assert.deepEqual(diff({ token: '[REDACTED]', by: 'x [REDACTED]', n: '[REDACTED]' }, { token: 'new', by: 'y', n: 5 }), []);
     assert.deepEqual(diff([{ t: '[REDACTED]' }], [{ t: 1 }]), []);

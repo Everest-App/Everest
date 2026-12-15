@@ -92,6 +92,7 @@ function compareBodies(before: ResponseData, after: ResponseData, report: Report
 /**
  * Compare the values found at one path. Outside arrays that is one value per side.
  * Below an array it is the value of every element, so their merged shapes are compared.
+ * Object keys that are UUIDs differ between runs, so their values count as elements too.
  */
 function compareValues(path: Path, before: unknown[], after: unknown[], inArray: boolean, report: Report): void {
     if (!before.some(isRedacted) && !after.some(isRedacted)) {
@@ -110,6 +111,10 @@ function compareValues(path: Path, before: unknown[], after: unknown[], inArray:
     const [oldObjects, objects] = [before.filter(isObject), after.filter(isObject)];
     if (oldObjects.length > 0 && objects.length > 0) {
         const [oldKeys, keys] = [valuesByKey(oldObjects), valuesByKey(objects)];
+        const [oldEntries, entries] = [oldKeys.get(null) ?? [], keys.get(null) ?? []];
+        compareElements(path, oldEntries, entries, inArray, report);
+        oldKeys.delete(null);
+        keys.delete(null);
         for (const [key, values] of oldKeys) {
             const next = keys.get(key);
             if (next) compareValues([...path, key], values, next, inArray, report);
@@ -122,13 +127,21 @@ function compareValues(path: Path, before: unknown[], after: unknown[], inArray:
 
     const [oldArrays, arrays] = [before.filter(Array.isArray), after.filter(Array.isArray)];
     if (oldArrays.length > 0 && arrays.length > 0) {
-        const [oldLength, length] = [oldArrays[0].length, arrays[0].length];
-        if (!inArray && oldLength !== length) {
-            report({ level: levelOf(path, oldLength, length), kind: 'length', path, before: String(oldLength), after: String(length) });
-        }
-        const [oldElements, elements] = [oldArrays.flat(), arrays.flat()];
-        if (oldElements.length > 0 && elements.length > 0) compareValues([...path, null], oldElements, elements, true, report);
+        compareElements(path, oldArrays.flat(), arrays.flat(), inArray, report);
     }
+}
+
+/** With no element on one side there is no shape to compare, only the length. */
+function compareElements(
+    path: Path, before: unknown[], after: unknown[], inArray: boolean, report: Report,
+): void {
+    if (!inArray && before.length !== after.length) {
+        report({
+            level: levelOf(path, before.length, after.length), kind: 'length', path,
+            before: String(before.length), after: String(after.length),
+        });
+    }
+    if (before.length > 0 && after.length > 0) compareValues([...path, null], before, after, true, report);
 }
 
 // ── Values ───────────────────────────────────────────────────────
@@ -146,10 +159,12 @@ function typesOf(values: unknown[]): Set<string> {
     return types;
 }
 
-function valuesByKey(objects: Record<string, unknown>[]): Map<string, unknown[]> {
-    const byKey = new Map<string, unknown[]>();
+/** Values of all objects by key. UUID keys share the key null. */
+function valuesByKey(objects: Record<string, unknown>[]): Map<string | null, unknown[]> {
+    const byKey = new Map<string | null, unknown[]>();
     for (const object of objects) {
-        for (const [key, value] of Object.entries(object)) {
+        for (const [name, value] of Object.entries(object)) {
+            const key = UUID.test(name) ? null : name;
             const values = byKey.get(key);
             if (values) values.push(value);
             else byKey.set(key, [value]);
