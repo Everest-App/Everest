@@ -1,9 +1,21 @@
-import test from 'node:test';
+import './../features/support/db-mock';
+import { initTestDb, getTestDb, ipcHandlers } from '../features/support/db-mock';
+import test, { after, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import * as http from 'node:http';
+import { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { compareStep as compareStepTyped } from '../src/main/utils/response-diff';
 
-const compareStep: any = compareStepTyped;
+// Loaded with require so the mock above applies (ES imports are hoisted)
+const { compareStep } = require('../src/main/utils/response-diff');
+const { RequestExecutor } = require('../src/main/runtime/request-executor');
+const collections = require('../src/main/services/collection-service');
+const environments = require('../src/main/services/environment-service');
+const runs = require('../src/main/services/run-service');
+const flows = require('../src/main/services/flow-service');
+const { registerFlowHandlers } = require('../src/main/ipc/flow.ipc');
+const { IPC_CHANNELS } = require('@everest/core');
+const { moveStep, addStep } = require('../src/renderer/components/flows/flow-utils');
 
 // ── Part 1: comparison ───────────────────────────────────────────
 
@@ -184,4 +196,240 @@ test('diff: very deep and very wide bodies neither throw nor hang', () => {
     assert.equal(compare(wide('a'), wide('b')).omitted, 60_000 - 200);
     assert.ok(Date.now() - started < 3000);
     assert.deepEqual(diff('{"__proto__":1}', '{"__proto__":"x"}'), ['structure type __proto__']);
+});
+
+// ── Part 2: baselines ────────────────────────────────────────────
+
+let server: http.Server;
+let base = '';
+/** Replies by path */
+let replies: Record<string, (req: http.IncomingMessage) => { status?: number; body: any; headers?: any }> = {};
+let onRequest = () => {};
+const TOKEN = 'CANARY-baseline-token';
+
+before(async () => {
+    server = http.createServer((req, res) => {
+        req.resume();
+        onRequest();
+        const { status = 200, body, headers } = replies[req.url!]?.(req) ?? { body: {} };
+        res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+        res.end(typeof body === 'string' ? body : JSON.stringify(body));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+after(() => { RequestExecutor.destroyAgents(); server.closeAllConnections(); server.close(); });
+beforeEach(async () => { await initTestDb(); replies = {}; onRequest = () => {}; });
+
+const addRequest = (path: string, overrides: any = {}): string => {
+    const col = collections.createCollection('C');
+    const request = { id: 'r', method: 'GET', url: base + path, params: [], headers: [], body: { type: 'none' }, auth: { type: 'none' }, ...overrides };
+    return collections.addCollectionItem(col.id, null, { name: path, type: 'request', parentId: null, request }).id;
+};
+/** Save a flow with steps s1, s2... */
+const saveFlow = (...steps: [string, any[]?][]) => flows.updateFlow({
+    id: flows.createFlow('Flow').id, name: 'Flow',
+    definition: {
+        version: 1, start: 's1',
+        steps: steps.map(([itemId, extract = []], i) => ({ id: `s${i + 1}`, itemId, next: i + 1 < steps.length ? `s${i + 2}` : null, extract })),
+    },
+});
+const run = (flow: any, environmentId?: string) => flows.runFlow(flow.id, { mode: 'all', environmentId });
+const compareRun = (flow: any, { runId }: any) => flows.compareWithBaseline(flow.id, runId);
+/** Run the flow and compare: [comparison state, step statuses] */
+const check = async (flow: any, environmentId?: string) => {
+    const comparison = compareRun(flow, await run(flow, environmentId));
+    return [comparison.state, ...comparison.steps.map((s: any) => s.status)];
+};
+const baselines = () => getTestDb().exec('SELECT flow_id, environment_id, run_id FROM flow_baselines ORDER BY environment_id')[0]?.values ?? [];
+
+test('baseline: normal differences never raise an alert in 20 runs', async () => {
+    let n = 0;
+    replies['/orders'] = () => ({
+        body: {
+            id: ++n, requestId: randomUUID(), createdAt: new Date(1.7e12 + n * 1e6).toISOString(), ref: randomUUID(),
+            items: Array.from({ length: (n * 3) % 5 + 1 }, (_, i) => ({ id: n * 10 + i, uuid: randomUUID(), at: Date.now() + i, tags: i % 2 ? [] : ['x'] })),
+        },
+    });
+    const flow = saveFlow([addRequest('/orders')], [addRequest('/orders')]);
+    assert.deepEqual(await check(flow), ['is-baseline']);
+    for (let i = 0; i < 20; i++) assert.deepEqual(await check(flow), ['compared', 'same', 'same'], `run ${i}`);
+});
+
+test('baseline: a change stays visible in later healthy runs until it is accepted', async () => {
+    let id: unknown = 42;
+    replies['/user'] = () => ({ body: { user: { id } } });
+    const flow = saveFlow([addRequest('/user')]);
+    const first = await run(flow);
+    id = '42';
+    let last: any;
+    for (let i = 0; i < 4; i++) {
+        last = await run(flow);
+        const comparison = compareRun(flow, last);
+        assert.deepEqual([last.state, runs.getRun(last.runId).healthy, comparison.baseline.runId, comparison.canAccept], ['completed', true, first.runId, true]);
+        assert.deepEqual(summary(comparison.steps[0]), ['structure type user.id']);
+    }
+    assert.deepEqual(flows.acceptBaseline(flow.id, last.runId), { accepted: true });
+    const accepted = compareRun(flow, last);
+    assert.deepEqual([accepted.state, accepted.canAccept], ['is-baseline', false]);
+    assert.deepEqual(await check(flow), ['compared', 'same']);
+});
+
+test('baseline: only a saved healthy run of the same flow can be accepted', async () => {
+    let status = 200;
+    replies['/a'] = () => ({ status, body: {} });
+    const flow = saveFlow([addRequest('/a')]);
+    const other = saveFlow([addRequest('/b')]);
+    const first = await run(flow);
+    const foreign = await run(other);
+    status = 500;
+    const failed = await run(flow);
+    status = 200;
+    onRequest = () => flows.controlFlow(flow.id, 'cancel');
+    const cancelled = await run(flow);
+
+    assert.deepEqual([failed.state, cancelled.state], ['error', 'cancelled']);
+    assert.deepEqual(flows.acceptBaseline(flow.id, failed.runId), { accepted: false, reason: 'not-healthy' });
+    assert.deepEqual(flows.acceptBaseline(flow.id, cancelled.runId), { accepted: false, reason: 'not-healthy' });
+    assert.deepEqual(flows.acceptBaseline(flow.id, foreign.runId), { accepted: false, reason: 'other-flow' });
+    assert.deepEqual(flows.acceptBaseline(flow.id, 'gone'), { accepted: false, reason: 'run-not-saved' });
+    assert.deepEqual(flows.acceptBaseline(flow.id, undefined), { accepted: false, reason: 'run-not-saved' });
+    assert.equal(compareRun(flow, first).state, 'is-baseline');
+    assert.equal(compareRun(flow, failed).canAccept, false);
+});
+
+test('baseline: an unhealthy run never becomes the baseline', async () => {
+    replies['/a'] = () => ({ status: 500, body: {} });
+    const flow = saveFlow([addRequest('/a')]);
+    const comparison = compareRun(flow, await run(flow));
+    assert.deepEqual(comparison, { state: 'no-baseline', canAccept: false, steps: [] });
+    replies['/a'] = () => ({ body: {} });
+    assert.deepEqual(await check(flow), ['is-baseline']);
+});
+
+test('baseline: a status change is reported without the error body', async () => {
+    let failing = false;
+    replies['/a'] = () => (failing ? { status: 500, body: { error: 'x' } } : { body: { user: 1 } });
+    const flow = saveFlow([addRequest('/a')], [addRequest('/b')]);
+    await run(flow);
+    failing = true;
+    const { steps } = compareRun(flow, await run(flow));
+    assert.deepEqual(summary(steps[0]), ['structure status']);
+    assert.deepEqual([steps[1].status, steps[1].reason], ['not-compared', 'not-run']);
+});
+
+test('baseline: it survives 60 later runs, and retention still applies to the others', async () => {
+    const flow = saveFlow([addRequest('/a')]);
+    const first = await run(flow);
+    let last: any;
+    for (let i = 0; i < 60; i++) last = await run(flow);
+    assert.ok(runs.getRun(first.runId));
+    assert.equal(runs.listRuns('flow', flow.id, 100).length, 51);
+    assert.equal(compareRun(flow, last).state, 'compared');
+});
+
+test('baseline: environments keep separate baselines, and none is its own group', async () => {
+    let body: any = { v: 1 };
+    replies['/a'] = () => ({ body });
+    const flow = saveFlow([addRequest('/a')]);
+    const [one, two] = [environments.createEnvironment('one').id, environments.createEnvironment('two').id];
+    const none = await run(flow);
+    const first = await run(flow, one);
+    body = { v: 'x' };
+    assert.deepEqual(await check(flow, two), ['is-baseline']);
+    const changed = await run(flow, one);
+    assert.equal(compareRun(flow, changed).steps[0].status, 'changed');
+    flows.acceptBaseline(flow.id, changed.runId);
+    assert.deepEqual(await check(flow, one), ['compared', 'same']);
+    assert.deepEqual(await check(flow), ['compared', 'changed']);
+    assert.equal(compareRun(flow, none).state, 'is-baseline');
+    assert.equal(compareRun(flow, first).state, 'compared');
+    assert.equal(baselines().length, 3);
+});
+
+test('baseline: steps match by ID after reordering, and an added step is new', async () => {
+    replies['/a'] = () => ({ body: { a: 1 } });
+    replies['/b'] = () => ({ body: { b: 1 } });
+    let flow = saveFlow([addRequest('/a')], [addRequest('/b')]);
+    await run(flow);
+    flow = flows.updateFlow({ ...flow, definition: moveStep(flow.definition, 's2', 0) });
+    const reordered = compareRun(flow, await run(flow));
+    assert.deepEqual(reordered.steps.map((s: any) => [s.stepId, s.status]), [['s2', 'same'], ['s1', 'same']]);
+    flow = flows.updateFlow({ ...flow, definition: addStep(flow.definition, addRequest('/c')) });
+    assert.deepEqual(await check(flow), ['compared', 'same', 'same', 'new']);
+});
+
+test('baseline: ignored paths are validated, stored and applied to an existing run', async () => {
+    let body: any = { data: { users: [{ a: 1 }], usersTotal: 1 } };
+    replies['/a'] = () => ({ body });
+    const flow = saveFlow([addRequest('/a')]);
+    await run(flow);
+    body = { data: { users: [{ b: 1 }], usersTotal: 1 } };
+    const result = await run(flow);
+    const withIgnore = (ignore: any) => flows.updateFlow({
+        ...flow, definition: { ...flow.definition, steps: [{ ...flow.definition.steps[0], ignore }] },
+    });
+    assert.equal(compareRun(flow, result).steps[0].status, 'changed');
+    assert.deepEqual(withIgnore([['data', 'users', null], ['data', 'users', null]]).definition.steps[0].ignore, [['data', 'users', null]]);
+    const step = compareRun(flow, result).steps[0];
+    assert.deepEqual([step.status, step.ignored, step.changes], ['same', 2, []]);
+    assert.ok(!('ignore' in withIgnore([]).definition.steps[0]));
+    for (const invalid of ['data', [1], [['a', 1]], [[undefined]], {}]) assert.throws(() => withIgnore(invalid), /ignored path/i);
+});
+
+test('baseline: secrets do not appear in a comparison', async () => {
+    let n = 0;
+    replies['/login'] = () => ({ body: { credentialValue: `${TOKEN}-${++n}`, v: n } });
+    replies['/me'] = req => ({ body: n > 1 ? { by: req.headers.authorization, echo: req.headers.authorization } : { by: 'x' } });
+    const bearer = { auth: { type: 'bearer', bearer: { token: '{{t}}' } } };
+    const flow = saveFlow(
+        [addRequest('/login'), [{ id: 'x', variable: 't', source: 'body', path: ['credentialValue'] }]], [addRequest('/me', bearer)]);
+    await run(flow);
+    const comparison = compareRun(flow, await run(flow));
+    assert.deepEqual(summary(comparison.steps[0]), ['value value v']);
+    assert.deepEqual(summary(comparison.steps[1]), ['structure added echo']);
+    assert.ok(!JSON.stringify(comparison).includes('CANARY'), JSON.stringify(comparison));
+});
+
+test('baseline: an unsaved run and a missing baseline run are states, not errors', async () => {
+    const flow = saveFlow([addRequest('/a')]);
+    const first = await run(flow);
+    assert.deepEqual(flows.compareWithBaseline(flow.id, undefined), { state: 'run-not-saved', canAccept: false, steps: [] });
+    const second = await run(flow);
+    getTestDb().run('DELETE FROM runs WHERE id = ?', [first.runId]);
+    const comparison = compareRun(flow, second);
+    assert.deepEqual([comparison.state, comparison.canAccept, comparison.steps], ['baseline-missing', true, []]);
+    assert.deepEqual(flows.acceptBaseline(flow.id, second.runId), { accepted: true });
+    assert.equal(compareRun(flow, second).state, 'is-baseline');
+});
+
+test('baseline: a failure to set it does not change the run', async t => {
+    const log = t.mock.method(console, 'error', () => {});
+    getTestDb().run("CREATE TRIGGER broken BEFORE INSERT ON flow_baselines BEGIN SELECT RAISE(ABORT, 'broken'); END");
+    const flow = saveFlow([addRequest('/a')]);
+    const result = await run(flow);
+    assert.equal(result.state, 'completed');
+    assert.equal(runs.getRun(result.runId).healthy, true);
+    assert.equal(compareRun(flow, result).state, 'no-baseline');
+    assert.equal(log.mock.callCount(), 1);
+});
+
+test('baseline: deleting a flow or all runs deletes the baselines', async () => {
+    const [one, two] = [saveFlow([addRequest('/a')]), saveFlow([addRequest('/b')])];
+    await run(one);
+    await run(two);
+    await flows.deleteFlow(one.id);
+    assert.deepEqual(baselines().map(([flowId]: any) => flowId), [two.id]);
+    runs.deleteAllRuns();
+    assert.deepEqual(baselines(), []);
+});
+
+test('baseline: the IPC handlers compare and accept', async () => {
+    registerFlowHandlers();
+    const flow = saveFlow([addRequest('/a')]);
+    await run(flow);
+    const { runId } = await run(flow);
+    assert.equal((await ipcHandlers[IPC_CHANNELS.FLOWS_COMPARE]({}, flow.id, runId)).state, 'compared');
+    assert.deepEqual(await ipcHandlers[IPC_CHANNELS.FLOWS_ACCEPT_BASELINE]({}, flow.id, runId), { accepted: true });
+    assert.equal((await ipcHandlers[IPC_CHANNELS.FLOWS_COMPARE]({}, flow.id, runId)).state, 'is-baseline');
 });

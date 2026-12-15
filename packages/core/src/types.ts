@@ -541,6 +541,8 @@ export interface ElectronAPI {
     /** Resolves when the run ends; step mode waits for commands in between. */
     runFlow: (flowId: string, options: FlowRunOptions) => Promise<FlowRunResult>;
     controlFlow: (flowId: string, command: FlowCommand) => Promise<void>;
+    compareFlowRun: (flowId: string, runId?: string) => Promise<FlowComparison>;
+    acceptFlowBaseline: (flowId: string, runId?: string) => Promise<AcceptBaselineResult>;
     onFlowStepResult: (callback: (event: { flowId: string; result: FlowStepResult }) => void) => void;
     removeFlowStepResultListener: () => void;
     onFlowState: (callback: (status: FlowRunStatus) => void) => void;

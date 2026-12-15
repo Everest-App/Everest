@@ -46,6 +46,8 @@ export const IPC_CHANNELS = {
     FLOWS_DELETE: 'flows:delete',
     FLOWS_RUN: 'flows:run',
     FLOWS_CONTROL: 'flows:control',
+    FLOWS_COMPARE: 'flows:compare',
+    FLOWS_ACCEPT_BASELINE: 'flows:accept-baseline',
     FLOWS_STEP_RESULT: 'flows:step-result',
     FLOWS_STATE: 'flows:state',
     // GraphQL
