@@ -445,3 +445,90 @@ test('baseline: the IPC handlers compare and accept', async () => {
     assert.deepEqual(await ipcHandlers[IPC_CHANNELS.FLOWS_ACCEPT_BASELINE]({}, flow.id, runId), { accepted: true });
     assert.equal((await ipcHandlers[IPC_CHANNELS.FLOWS_COMPARE]({}, flow.id, runId)).state, 'is-baseline');
 });
+
+// ── Part 3: renderer logic ───────────────────────────────────────
+
+const { useFlowStore, subscribeToFlowEvents } = require('../src/renderer/store/flow-store');
+const { describeComparison, formatChangePath, setIgnoredPaths } = require('../src/renderer/components/flows/flow-utils');
+
+/** Replace window.api and return the functions that send main process events. */
+const fakeApi = (t: any, api: any) => {
+    const previous = (globalThis as any).window;
+    let state: any;
+    (globalThis as any).window = { api: {
+        onFlowStepResult: () => {}, onFlowState: (cb: any) => { state = cb; }, updateFlow: async () => {}, ...api,
+    } };
+    t.after(() => { (globalThis as any).window = previous; });
+    useFlowStore.setState({ flows: [{ id: 'f', name: 'F', definition: { version: 1, start: null, steps: [] } }], runs: {}, error: null });
+    subscribeToFlowEvents();
+    return { state };
+};
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const view = () => useFlowStore.getState().runs.f;
+
+test('ui: the comparison loads when a run ends, and again after the flow is edited', async t => {
+    const calls: any[] = [];
+    const { state } = fakeApi(t, { compareFlowRun: async (...args: any[]) => { calls.push(args); return { state: 'compared', n: calls.length }; } });
+    state({ flowId: 'f', state: 'running' });
+    await settle();
+    assert.deepEqual(calls, []);
+    state({ flowId: 'f', state: 'completed', runId: 'r1' });
+    await settle();
+    assert.deepEqual([calls, view().comparison.n], [[['f', 'r1']], 1]);
+    await useFlowStore.getState().updateDefinition('f', { version: 1, start: null, steps: [] });
+    assert.deepEqual([calls.length, view().comparison.n], [2, 2]);
+});
+
+test('ui: a run that was not saved is compared without a run ID', async t => {
+    const { state } = fakeApi(t, { compareFlowRun: async (_flow: string, runId?: string) => ({ state: runId ? 'compared' : 'run-not-saved' }) });
+    state({ flowId: 'f', state: 'completed' });
+    await settle();
+    assert.equal(view().comparison.state, 'run-not-saved');
+});
+
+test('ui: a late comparison is not shown for the next run', async t => {
+    let finish = (_: any) => {};
+    const { state } = fakeApi(t, { compareFlowRun: () => new Promise(resolve => { finish = resolve; }), runFlow: () => new Promise(() => {}) });
+    state({ flowId: 'f', state: 'completed', runId: 'r1' });
+    useFlowStore.getState().runFlow('f', 'all');
+    finish({ state: 'compared' });
+    await settle();
+    assert.deepEqual(view(), { state: 'running', results: {} });
+});
+
+test('ui: accepting a baseline reloads the comparison, also when it was refused', async t => {
+    const accepted: any[] = [];
+    const { state } = fakeApi(t, {
+        compareFlowRun: async () => ({ state: accepted.length ? 'is-baseline' : 'compared' }),
+        acceptFlowBaseline: async (...args: any[]) => { accepted.push(args); return { accepted: false, reason: 'run-not-saved' }; },
+    });
+    state({ flowId: 'f', state: 'completed', runId: 'r1' });
+    await settle();
+    await useFlowStore.getState().acceptBaseline('f');
+    assert.deepEqual([accepted, view().comparison.state], [[['f', 'r1']], 'is-baseline']);
+});
+
+test('ui: the summary line covers every comparison state', () => {
+    const startedAt = new Date(new Date().getFullYear(), 11, 12, 14, 30).getTime();
+    const compared = (...statuses: string[]) => describeComparison({
+        state: 'compared', baseline: { runId: 'b', startedAt }, canAccept: true, steps: statuses.map(status => ({ status })),
+    });
+    assert.deepEqual(compared('changed', 'same', 'changed', 'new'), ['flows.baseline.changed', { changed: 2, total: 4, date: '12 Dec 14:30' }]);
+    assert.deepEqual(compared('same', 'same'), ['flows.baseline.same', { date: '12 Dec 14:30' }]);
+    // Steps that were not compared must not look unchanged
+    assert.deepEqual(compared('same', 'not-compared', 'new'), ['flows.baseline.samePartly', { compared: 1, total: 3, date: '12 Dec 14:30' }]);
+    for (const state of ['is-baseline', 'no-baseline', 'baseline-missing', 'run-not-saved']) {
+        assert.deepEqual(describeComparison({ state, canAccept: false, steps: [] }), [`flows.baseline.${state}`]);
+    }
+});
+
+test('ui: change paths are readable and ignored paths belong to one step', () => {
+    assert.equal(formatChangePath(['data', 'users', null, 'full name']), 'data.users[*]["full name"]');
+    assert.equal(formatChangePath([null, 'id']), '[*].id');
+    assert.equal(formatChangePath(['*']), '["*"]');
+    assert.equal(formatChangePath([]), '');
+    const steps = [{ id: 's1' }, { id: 's2', ignore: [['x']] }];
+    assert.deepEqual(setIgnoredPaths({ version: 1, start: 's1', steps } as any, 's1', [['a', null]]).steps, [{ id: 's1', ignore: [['a', null]] }, steps[1]]);
+    // A double click adds the same path twice
+    assert.deepEqual(setIgnoredPaths({ version: 1, start: 's1', steps } as any, 's1', [['a'], ['a']]).steps[0].ignore, [['a']]);
+});

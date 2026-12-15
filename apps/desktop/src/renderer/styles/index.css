@@ -6499,6 +6499,13 @@ body {
   max-width: 320px;
 }
 
+.flow-panes {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  container-type: inline-size;
+}
+
 .flow-body {
   display: flex;
   flex: 1;
@@ -6524,6 +6531,18 @@ body {
 .flow-detail {
   flex: 1;
   min-width: 0;
+}
+
+/* Too narrow for two columns, such as a 900 px window with the sidebar */
+@container (max-width: 680px) {
+  .flow-body {
+    flex-direction: column;
+  }
+
+  .flow-steps {
+    flex: 0 1 auto;
+    max-height: 45%;
+  }
 }
 
 .flow-step-list {
@@ -6652,6 +6671,99 @@ body {
 
 .flow-state.failed {
   color: var(--status-server-error);
+}
+
+/* Baseline comparison */
+.flow-baseline {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-md);
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.flow-baseline > [role='status'] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.flow-step-states {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.flow-changed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  border: 1px solid var(--status-client-error);
+  border-radius: var(--radius-full);
+}
+
+.flow-changed > :first-child {
+  color: var(--status-client-error);
+}
+
+.flow-changes-structure .flow-change {
+  padding-inline-start: var(--space-sm);
+  border-inline-start: 3px solid var(--status-client-error);
+}
+
+.flow-accept-steps {
+  padding-inline-start: 18px;
+  overflow-wrap: anywhere;
+}
+
+.flow-change-list {
+  list-style: none;
+}
+
+.flow-change {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.flow-change .flow-header-row {
+  grid-template-columns: 80px 1fr;
+}
+
+.flow-change-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: 24px;
+  font-size: 12px;
+}
+
+.flow-change-kind {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.flow-change-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.flow-changes-expected {
+  margin-top: var(--space-sm);
+  font-size: 12px;
+}
+
+.flow-changes-expected summary {
+  cursor: pointer;
+  color: var(--text-secondary);
 }
 
 /* Step detail */
