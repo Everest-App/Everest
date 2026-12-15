@@ -22,6 +22,8 @@ const flows = require('../src/main/services/flow-service');
 const { registerFlowHandlers } = require('../src/main/ipc/flow.ipc');
 const { IPC_CHANNELS } = require('@everest/core');
 const ui = require('../src/renderer/components/flows/flow-utils');
+const { useFlowStore, environmentOf } = require('../src/renderer/store/flow-store');
+const { useEnvironmentStore } = require('../src/renderer/store/environment-store');
 
 let server: http.Server;
 let base = '';
@@ -662,4 +664,30 @@ test('ui: the step that Next sends is the first one without a result', () => {
     assert.equal(ui.nextStep(definition, {}).id, 's1');
     assert.equal(ui.nextStep(definition, { s1: { state: 'passed' } }).id, 's2');
     assert.equal(ui.nextStep(definition, { s1: { state: 'passed' }, s2: { state: 'passed' } }), undefined);
+});
+
+test('ui: the environment of a flow defaults to the active one and never changes it', async t => {
+    const runWith: any[] = [];
+    const global = globalThis as any;
+    const previous = global.window;
+    global.window = { api: { runFlow: async (flowId: string, options: any) => { runWith.push([flowId, options.environmentId]); return { flowId, state: 'completed', steps: [] }; } } };
+    t.after(() => { global.window = previous; });
+    useEnvironmentStore.setState({ environments: [{ id: 'dev' }, { id: 'staging' }], activeEnvironmentId: 'dev' });
+    const flow = useFlowStore.getState();
+    const active = () => useEnvironmentStore.getState().activeEnvironmentId;
+
+    await flow.runFlow('f1', 'all');
+    flow.setEnvironment('f1', 'staging');
+    assert.equal(active(), 'dev');
+    await flow.runFlow('f1', 'all');
+    await flow.runFlow('f2', 'all');
+    flow.setEnvironment('f1', null);
+    await flow.runFlow('f1', 'all');
+    assert.deepEqual(runWith, [['f1', 'dev'], ['f1', 'staging'], ['f2', 'dev'], ['f1', undefined]]);
+    assert.equal(active(), 'dev');
+
+    // A deleted choice falls back to the active environment
+    flow.setEnvironment('f1', 'staging');
+    useEnvironmentStore.setState({ environments: [{ id: 'dev' }] });
+    assert.equal(environmentOf('f1', useFlowStore.getState(), useEnvironmentStore.getState()), 'dev');
 });

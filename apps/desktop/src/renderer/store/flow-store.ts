@@ -15,6 +15,8 @@ interface FlowStore {
     loaded: boolean;
     openFlowId: string | null;
     runs: Record<string, FlowRunView>;
+    /** Environment chosen per flow; null means none. A flow without an entry uses the active environment. */
+    environmentIds: Record<string, string | null>;
     error: string | null;
 
     fetchFlows: () => Promise<void>;
@@ -26,10 +28,21 @@ interface FlowStore {
     closeFlow: () => void;
     runFlow: (id: string, mode: FlowRunMode) => Promise<void>;
     controlFlow: (id: string, command: FlowCommand) => Promise<void>;
+    setEnvironment: (id: string, environmentId: string | null) => void;
     clearError: () => void;
 }
 
 export const isActive = (run?: FlowRunView): boolean => run?.state === 'running' || run?.state === 'paused';
+
+/** Environment a flow runs with: its own choice while that exists, otherwise the active one. */
+export function environmentOf(
+    flowId: string,
+    { environmentIds }: Pick<FlowStore, 'environmentIds'>,
+    { environments, activeEnvironmentId }: { environments: { id: string }[]; activeEnvironmentId: string | null },
+): string | null {
+    const chosen = environmentIds[flowId];
+    return chosen === null || environments.some(e => e.id === chosen) ? chosen : activeEnvironmentId;
+}
 
 /** Electron puts the channel name in front of the message. */
 const messageOf = (error: any): string =>
@@ -58,6 +71,7 @@ export const useFlowStore = create<FlowStore>((set, get) => {
         loaded: false,
         openFlowId: null,
         runs: {},
+        environmentIds: {},
         error: null,
 
         fetchFlows: async () => {
@@ -108,7 +122,7 @@ export const useFlowStore = create<FlowStore>((set, get) => {
             set({ error: null });
             setRun(id, () => ({ state: 'running', results: {} }));
             try {
-                const environmentId = useEnvironmentStore.getState().activeEnvironmentId ?? undefined;
+                const environmentId = environmentOf(id, get(), useEnvironmentStore.getState()) ?? undefined;
                 const { state, steps } = await window.api.runFlow(id, { mode, environmentId });
                 // The flow can be deleted while it runs
                 if (get().flows.some(f => f.id === id)) {
@@ -129,6 +143,9 @@ export const useFlowStore = create<FlowStore>((set, get) => {
                 set({ error: messageOf(error) });
             }
         },
+
+        setEnvironment: (id, environmentId) =>
+            set(state => ({ environmentIds: { ...state.environmentIds, [id]: environmentId } })),
 
         clearError: () => set({ error: null }),
     };

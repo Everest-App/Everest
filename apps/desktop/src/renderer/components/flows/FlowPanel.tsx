@@ -3,7 +3,7 @@ import { Flow, FlowStep, FlowStepState } from '@everest/core';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useCollectionStore } from '../../store/collection-store';
 import { useEnvironmentStore } from '../../store/environment-store';
-import { isActive, useFlowStore } from '../../store/flow-store';
+import { environmentOf, isActive, useFlowStore } from '../../store/flow-store';
 import { SFIcon } from '../common/SFIcon';
 import { AddStepModal } from './AddStepModal';
 import {
@@ -17,8 +17,9 @@ const BADGE: Record<string, string> = { completed: 'all-passed', error: 'has-fai
 export function FlowPanel({ flow }: { flow: Flow }) {
     const { t } = useTranslation();
     const { collections, fetchCollections } = useCollectionStore();
-    const { environments, activeEnvironmentId, globalVariables, fetchEnvironments, fetchGlobalVariables, setActiveEnvironment } = useEnvironmentStore();
-    const { runs, error, closeFlow, updateDefinition, runFlow, controlFlow } = useFlowStore();
+    const { environments, activeEnvironmentId, globalVariables, fetchEnvironments, fetchGlobalVariables } = useEnvironmentStore();
+    const { runs, environmentIds, error, closeFlow, updateDefinition, runFlow, controlFlow, setEnvironment } = useFlowStore();
+    const environmentId = environmentOf(flow.id, { environmentIds }, { environments, activeEnvironmentId });
 
     // Requests are only known to be missing once the collections are loaded
     const [ready, setReady] = useState(false);
@@ -44,9 +45,9 @@ export function FlowPanel({ flow }: { flow: Flow }) {
     const update = (next: typeof definition) => updateDefinition(flow.id, next);
 
     const sharedNames = useMemo(() => [
-        ...enabledNames(environments.find(e => e.id === activeEnvironmentId)?.variables),
+        ...enabledNames(environments.find(e => e.id === environmentId)?.variables),
         ...enabledNames(globalVariables),
-    ], [environments, activeEnvironmentId, globalVariables]);
+    ], [environments, environmentId, globalVariables]);
 
     /** Names that other sources define. An extraction with the same name hides them. */
     const takenNames = (except?: string) => new Set([
@@ -113,8 +114,8 @@ export function FlowPanel({ flow }: { flow: Flow }) {
                 <div className="flow-controls">
                     {!active && (
                         <>
-                            <select className="flow-input" aria-label={t('flows.environment')} value={activeEnvironmentId ?? ''}
-                                onChange={e => setActiveEnvironment(e.target.value || null)}>
+                            <select className="flow-input" aria-label={t('flows.environment')} value={environmentId ?? ''}
+                                onChange={e => setEnvironment(flow.id, e.target.value || null)}>
                                 <option value="">{t('flows.noEnvironment')}</option>
                                 {environments.map(env => <option key={env.id} value={env.id}>{env.name}</option>)}
                             </select>
