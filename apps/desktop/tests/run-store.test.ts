@@ -359,6 +359,20 @@ test('migration: 005 keeps existing history rows unchanged', async () => {
     db.close();
 });
 
+test('migration: 007 keeps existing run steps, without a step ID', async () => {
+    const dir = path.join(__dirname, '../src/main/storage/migrations');
+    const db = new (await initSqlJs()).Database();
+    for (const file of fs.readdirSync(dir).sort()) {
+        if (file === '007-run-step-id.sql') {
+            db.run(`INSERT INTO run_steps (id, run_id, seq, item_id, item_name, iteration, method, url, duration_ms, passed, healthy, request_json, assertions_json)
+                    VALUES ('rs1', 'r1', 0, 'i1', 'Item', 0, 'GET', 'u', 5, 1, 1, '{}', '[]')`);
+        }
+        db.run(fs.readFileSync(path.join(dir, file), 'utf-8'));
+    }
+    assert.deepEqual(db.exec('SELECT id, item_id, step_id FROM run_steps')[0].values, [['rs1', 'i1', null]]);
+    db.close();
+});
+
 // ── Part 3: wiring ───────────────────────────────────────────────
 
 const send = (config: any, environmentId?: string, itemId?: string) =>
@@ -481,6 +495,7 @@ test('wiring: a looped request creates one step per execution', async () => {
     ]);
     const stored = runs.getRun((await run(collection)).runId);
     assert.deepEqual(stored.steps.map((s: any) => [s.seq, s.itemName]), [[0, 'A'], [1, 'B'], [2, 'B'], [3, 'B']]);
+    assert.ok(stored.steps.every((s: any) => s.stepId === null));
     assert.equal(stored.healthy, true);
 });
 
@@ -495,6 +510,7 @@ test('wiring: folder runs are stored under the folder', async () => {
     const { runId } = await run(collection, { folderId });
     const stored = runs.getRun(runId);
     assert.deepEqual([stored.targetType, stored.targetId, stored.collectionId, stored.name], ['folder', folderId, collection.id, 'F']);
+    assert.equal(stored.steps[0].stepId, null);
     assert.equal(runs.getLastHealthyRun('folder', folderId, null).id, runId);
 });
 

@@ -38,6 +38,8 @@ export interface RunStepRecord {
     runId: string;
     /** Execution order. One item can run several times. */
     seq: number;
+    /** The flow step; null in collection and folder runs */
+    stepId: string | null;
     itemId: string;
     itemName: string;
     iteration: number;
@@ -61,6 +63,8 @@ export interface RunWithSteps extends RunRecord {
 }
 
 export interface RunStepInput {
+    /** Set for flow runs only. It stays the same when the steps are reordered. */
+    stepId?: string;
     itemId: string;
     itemName: string;
     iteration: number;
@@ -144,9 +148,9 @@ export function saveRun(input: SaveRunInput): string {
             ]
         );
         steps.forEach((row, seq) => db.run(
-            `INSERT INTO run_steps (id, run_id, seq, item_id, item_name, iteration, method, url, status, duration_ms,
+            `INSERT INTO run_steps (id, run_id, seq, step_id, item_id, item_name, iteration, method, url, status, duration_ms,
                 passed, healthy, error, request_json, response_json, body_omitted, assertions_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [uuidv4(), runId, seq, ...row]
         ));
         applyRetention(input.targetType, input.targetId, input.environmentId);
@@ -203,7 +207,7 @@ export function isStepHealthy(step: Pick<RunStepInput, 'passed' | 'testResults' 
     return step.passed && (step.testResults.length > 0 || (status >= 200 && status < 400));
 }
 
-/** Column values from item_id on, in insert order. */
+/** Column values from step_id on, in insert order. */
 function toStepRow(step: RunStepInput, redactor: Redactor): any[] {
     const { preRequestScript, testScript, ...request } = redactor.request(step.request);
 
@@ -217,7 +221,7 @@ function toStepRow(step: RunStepInput, redactor: Redactor): any[] {
     }));
 
     return [
-        step.itemId, redactor.text(step.itemName), step.iteration, request.method, request.url, response?.status ?? null,
+        step.stepId ?? null, step.itemId, redactor.text(step.itemName), step.iteration, request.method, request.url, response?.status ?? null,
         step.duration, Number(step.passed), Number(isStepHealthy(step)), step.error ? redactor.text(step.error) : null,
         JSON.stringify(request), response ? JSON.stringify(response) : null, Number(bodyOmitted), JSON.stringify(assertions),
     ];
@@ -257,7 +261,7 @@ function queryRuns(clause: string, params: any[]): RunRecord[] {
 function withSteps(run: RunRecord): RunWithSteps {
     const result = getDb().exec(
         `SELECT id, run_id, seq, item_id, item_name, iteration, method, url, status, duration_ms, passed, healthy, error,
-            request_json, response_json, body_omitted, assertions_json
+            request_json, response_json, body_omitted, assertions_json, step_id
          FROM run_steps WHERE run_id = ? ORDER BY seq`,
         [run.id]
     );
@@ -265,7 +269,7 @@ function withSteps(run: RunRecord): RunWithSteps {
         id: row[0], runId: row[1], seq: row[2], itemId: row[3], itemName: row[4], iteration: row[5], method: row[6],
         url: row[7], status: row[8], durationMs: row[9], passed: row[10] === 1, healthy: row[11] === 1, error: row[12],
         request: JSON.parse(row[13]), response: row[14] === null ? null : JSON.parse(row[14]),
-        bodyOmitted: row[15] === 1, assertions: JSON.parse(row[16]),
+        bodyOmitted: row[15] === 1, assertions: JSON.parse(row[16]), stepId: row[17],
     }));
     return { ...run, steps };
 }

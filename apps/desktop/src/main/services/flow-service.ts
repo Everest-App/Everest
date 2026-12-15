@@ -218,7 +218,7 @@ export function controlFlow(flowId: string, command: FlowCommand): void {
 
 function toRunSteps(outcome: FlowOutcome): RunStepInput[] {
     return outcome.steps.flatMap(({ request, ...step }) => (step.state === 'not-run' || !request ? [] : [{
-        itemId: step.itemId, itemName: step.itemName, iteration: 0, request, response: step.response,
+        stepId: step.stepId, itemId: step.itemId, itemName: step.itemName, iteration: 0, request, response: step.response,
         testResults: step.testResults, passed: step.state === 'passed', error: step.error, duration: step.duration,
     }]));
 }

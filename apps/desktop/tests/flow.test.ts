@@ -548,6 +548,18 @@ test('service: failed and cancelled runs are saved as not healthy', async () => 
     assert.deepEqual([duringRequest.state, duringRequest.healthy, duringRequest.totalSteps], ['cancelled', false, 2]);
 });
 
+test('service: stored steps keep their flow step ID when one request is used twice and the steps are reordered', async () => {
+    const c = collection('C');
+    const same = c('/same');
+    const flow = saveFlow(define([same], [c('/other')], [same]));
+    const storedSteps = async () => runs.getRun((await flows.runFlow(flow.id, { mode: 'all' })).runId)
+        .steps.map((s: any) => [s.stepId, s.itemName]);
+    assert.deepEqual(await storedSteps(), [['s1', '/same'], ['s2', '/other'], ['s3', '/same']]);
+
+    flows.updateFlow({ ...flow, definition: ui.moveStep(flow.definition, 's3', 0) });
+    assert.deepEqual(await storedSteps(), [['s3', '/same'], ['s1', '/same'], ['s2', '/other']]);
+});
+
 test('service: one active run per flow, with steps locked and extractions editable', async () => {
     const c = collection('C');
     const flow = saveFlow(define([c('/one')], [c('/{{late}}')]));
