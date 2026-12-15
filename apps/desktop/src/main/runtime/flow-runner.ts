@@ -67,6 +67,7 @@ export class FlowRunner {
     private readonly abortController = new AbortController();
     private readonly executor = new RequestExecutor();
     private readonly cookieJar = createCookieJar();
+    private readonly extractedValues = new Set<string>();
     private flowScope: Record<string, any> = {};
     private resumeRun?: () => void;
 
@@ -132,6 +133,11 @@ export class FlowRunner {
     /** Every variable value seen after a step, whoever set it. Used to find values of secret variables. */
     public getAssignedVariables(): VariableMutation[] {
         return [...this.assigned.values()];
+    }
+
+    /** Every value an extraction produced, including replaced ones. */
+    public getExtractedValues(): string[] {
+        return [...this.extractedValues];
     }
 
     /** Raw engine results, which include the changes made by request scripts. */
@@ -266,6 +272,7 @@ export class FlowRunner {
                 try {
                     const value = extractValue(result.response!, extraction);
                     this.flowScope[extraction.variable] = value;
+                    this.extractedValues.add(value);
                     this.recordValues({ [extraction.variable]: value });
                     values.set(extraction.id, { extractionId: extraction.id, variable: extraction.variable, value });
                 } catch (error: any) {

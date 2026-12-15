@@ -1,7 +1,8 @@
 import { randomUUID as uuidv4 } from 'crypto';
 import { getDb, markDirty } from '../storage/database';
 import {
-    HttpMethod, RequestConfig, ResponseData, RunnerState, RuntimeRunnerItemResult, TestAssertion, Variable, VariableResolver,
+    HttpMethod, RequestConfig, ResponseData, RunnerState, RuntimeRunnerItemResult, TestAssertion, Variable, VariableMutation,
+    VariableResolver,
 } from '@everest/core';
 import { getAllEnvironments, getGlobalVariables } from './environment-service';
 import { collectSecrets, createRedactor, Redactor } from '../utils/redact';
@@ -92,11 +93,13 @@ export interface SaveRunInput {
 /**
  * Values of enabled secret variables, as stored and with their own {{variables}} resolved.
  * With `results`, also the values that request scripts gave those variables.
+ * `assigned` adds changes that are not part of a result.
  */
 export function getSecretValues(
     environmentId: string | null | undefined,
     collectionVariables: Variable[] = [],
     results: RuntimeRunnerItemResult[] = [],
+    assigned: VariableMutation[] = [],
 ): string[] {
     const environment = (environmentId && getAllEnvironments().find(e => e.id === environmentId)?.variables) || [];
     const global = getGlobalVariables();
@@ -112,6 +115,7 @@ export function getSecretValues(
     const changes = results
         .flatMap(r => [r.preRequestResult, r.testScriptResult])
         .flatMap(script => Object.values(script?.mutations ?? {}).flat())
+        .concat(assigned)
         .filter(m => m.operation === 'set' && names.has(m.key) && m.value)
         .map(m => String(m.value));
 
@@ -176,6 +180,14 @@ export function getLastHealthyRun(targetType: RunTargetType, targetId: string, e
         [targetType, targetId, environmentId ?? null]
     );
     return run ? withSteps(run) : null;
+}
+
+/** Delete the runs of one target in all environments. */
+export function deleteRuns(targetType: RunTargetType, targetId: string): void {
+    const db = getDb();
+    db.run('DELETE FROM run_steps WHERE run_id IN (SELECT id FROM runs WHERE target_type = ? AND target_id = ?)', [targetType, targetId]);
+    db.run('DELETE FROM runs WHERE target_type = ? AND target_id = ?', [targetType, targetId]);
+    markDirty();
 }
 
 export function deleteAllRuns(): void {

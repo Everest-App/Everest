@@ -16,7 +16,11 @@ const { CollectionVariableManager } = require('../src/main/runtime/collection-va
 const { RequestExecutor } = require('../src/main/runtime/request-executor');
 const collections = require('../src/main/services/collection-service');
 const environments = require('../src/main/services/environment-service');
-const { isStepHealthy } = require('../src/main/services/run-service');
+const runs = require('../src/main/services/run-service');
+const { isStepHealthy } = runs;
+const flows = require('../src/main/services/flow-service');
+const { registerFlowHandlers } = require('../src/main/ipc/flow.ipc');
+const { IPC_CHANNELS } = require('@everest/core');
 
 let server: http.Server;
 let base = '';
@@ -341,4 +345,203 @@ test('engine: a request deleted while paused fails its step', async () => {
     runner.next();
     const result = await done;
     assert.deepEqual([result.state, ...states(result), seen.length], ['error', 'passed', 'failed', 1]);
+});
+
+// ── Part 3: service, storage and IPC ─────────────────────────────
+
+const select = (sql: string) => getTestDb().exec(sql)[0]?.values ?? [];
+const dump = () => JSON.stringify(['flows', 'runs', 'run_steps'].map(table => select(`SELECT * FROM ${table}`)));
+const saveFlow = (definition: any, name = 'Flow') => flows.updateFlow({ id: flows.createFlow(name).id, name, definition });
+/** Run a flow and wait for its first pause. */
+const runToPause = async (flowId: string) => {
+    let done: Promise<any>;
+    await new Promise<void>((resolve, reject) => {
+        done = flows.runFlow(flowId, { mode: 'step' }, { onState: (s: any) => { if (s.state === 'paused') resolve(); } });
+        done.catch(reject);
+    });
+    return { done: done! };
+};
+
+test('service: flows are created, listed, updated and deleted', () => {
+    const flow = flows.createFlow('  First ');
+    assert.deepEqual([flow.name, flow.definition], ['First', { version: 1, start: null, steps: [] }]);
+    const definition = define(['i1', [extraction(['a', 0], 'x')]], ['i2']);
+    flows.updateFlow({ id: flow.id, name: 'Renamed', definition });
+    const [stored] = flows.getAllFlows();
+    assert.deepEqual([stored.name, stored.definition, flows.getAllFlows().length], ['Renamed', definition, 1]);
+    assert.throws(() => flows.createFlow(' '), /name/);
+    assert.throws(() => flows.updateFlow({ id: 'none', name: 'x', definition }), /not found/);
+});
+
+test('service: invalid definitions are rejected and the stored flow stays', () => {
+    const flow = saveFlow(define(['i1'], ['i2']));
+    const rejects = (change: (d: any, s1: any, s2: any) => void, pattern: RegExp) => {
+        const definition: any = define(['i1', [extraction(['a'], 'x')]], ['i2']);
+        change(definition, definition.steps[1], definition.steps[0]);
+        assert.throws(() => flows.updateFlow({ ...flow, definition }), pattern);
+    };
+    rejects((_d, _s1, s2) => { s2.next = 's1'; }, /cycle/);
+    rejects((_d, s1) => { s1.next = 's1'; }, /cycle/);
+    rejects((_d, s1) => { s1.next = null; }, /unreachable/);
+    rejects(d => { d.start = null; }, /unreachable/);
+    rejects(d => { d.start = 'nope'; }, /start/);
+    rejects((_d, _s1, s2) => { s2.next = 'nope'; }, /unknown/);
+    rejects((_d, _s1, s2) => { s2.id = 's1'; }, /Duplicate/);
+    rejects(d => { d.version = 2; }, /version/);
+    for (const name of ['1x', 'a b', '', '$guid', '{{x}}']) rejects((_d, s1) => { s1.extract[0].variable = name; }, /variable name/);
+    rejects((_d, s1) => { s1.extract[0].source = 'cookie'; }, /source/);
+    rejects((_d, s1) => { s1.extract[0].path = [{}]; }, /path/);
+    rejects((_d, s1) => { s1.extract[0] = { ...s1.extract[0], source: 'header', path: [] }; }, /path/);
+    assert.deepEqual(flows.getAllFlows()[0].definition, flow.definition);
+});
+
+test('service: a definition never stores extracted values', () => {
+    const definition: any = define(['i1', [{ ...extraction(['a'], 'x'), value: 'CANARY-value' }]]);
+    definition.steps[0].response = 'CANARY-response';
+    saveFlow(definition);
+    assert.ok(!dump().includes('CANARY'));
+});
+
+test('service: no login canary is stored while live events stay real', async () => {
+    const flow = saveFlow(orderFlow());
+    const events: any[] = [];
+    const states: any[] = [];
+    const result = await flows.runFlow(flow.id, { mode: 'all' }, { onStep: (e: any) => events.push(e), onState: (s: any) => states.push(s) });
+
+    assert.equal(result.state, 'completed');
+    assert.deepEqual(lines(), ORDER_LINES);
+    assert.ok(!dump().includes('CANARY'), dump());
+    const stored = runs.getRun(result.runId);
+    assert.deepEqual(
+        [stored.targetType, stored.targetId, stored.collectionId, stored.name, stored.healthy, stored.totalSteps],
+        ['flow', flow.id, null, 'Flow', true, 4]);
+    // "session" and "by" are not sensitive names: the value was found through its use in a credential
+    assert.deepEqual(JSON.parse(stored.steps[0].response.body), { data: { session: '[REDACTED]' } });
+
+    assert.ok(events.every(e => e.flowId === flow.id));
+    assert.ok(events.some(e => e.result.extracted.some((x: any) => x.value === TOKEN)));
+    assert.ok(result.steps[0].response.body.includes(TOKEN));
+    assert.deepEqual(states, [{ flowId: flow.id, state: 'running' }, { flowId: flow.id, state: 'completed', runId: result.runId }]);
+});
+
+test('service: an extracted value is redacted when it is only part of a credential', async () => {
+    const c = collection('C');
+    const flow = saveFlow(define(
+        [c('/one'), [extraction(['jwt'], 'part')]],
+        [c('/two', { headers: [{ id: 'h', key: 'X-Api-Key', value: 'prefix-{{part}}-suffix', enabled: true }] })],
+    ));
+    await flows.runFlow(flow.id, { mode: 'all' });
+    assert.ok(!dump().includes('CANARY'), dump());
+});
+
+test('service: secret variables of every used collection and folder script changes are redacted', async () => {
+    const secret = { secret: true };
+    const a = collection('A', [variable('sa', 'CANARY-collection-a', secret)]);
+    const b = collection('B', [variable('sb', 'CANARY-collection-b', secret), variable('sc', 'old', secret)],
+        [`pm.collectionVariables.set('sc', ['CANARY', 'script'].join('-'))`]);
+    const flow = saveFlow(define([a('/a/{{sa}}')], [b('/b/{{sb}}/{{sc}}')]));
+    const result = await flows.runFlow(flow.id, { mode: 'all' });
+    assert.ok(lines()[1].endsWith('/CANARY-script'));
+    assert.equal(runs.getRun(result.runId).totalSteps, 2);
+    const stored = select('SELECT url, response_json FROM run_steps').flat().join();
+    assert.ok(!/CANARY-(collection|script)/.test(stored), stored);
+});
+
+test('service: flow variables do not change the environment, collections or globals', async () => {
+    const env = environments.createEnvironment('e');
+    environments.updateEnvironment({ ...env, variables: [variable('token', 'env')] });
+    environments.setGlobalVariables([variable('token', 'global')]);
+    const c = collection('C', [variable('token', 'col')]);
+    const snapshot = () => JSON.stringify([environments.getAllEnvironments(), environments.getGlobalVariables(), collections.getAllCollections()]);
+    const testScript = `pm.environment.set('token', 'new'); pm.globals.set('token', 'new'); pm.collectionVariables.set('token', 'new')`;
+    const flow = saveFlow(define([c('/one', { testScript }), [extraction(['n'], 'token')]], [c('/{{token}}')]));
+    const before = snapshot();
+    const result = await flows.runFlow(flow.id, { mode: 'all', environmentId: env.id });
+    assert.equal(result.state, 'completed');
+    assert.equal(lines()[1], 'GET /1');
+    assert.equal(snapshot(), before);
+    assert.equal(runs.getLastHealthyRun('flow', flow.id, env.id).id, result.runId);
+});
+
+test('service: failed and cancelled runs are saved as not healthy', async () => {
+    const c = collection('C');
+    const failing = saveFlow(define([c('/500')], [c('/two')]));
+    const failed = runs.getRun((await flows.runFlow(failing.id, { mode: 'all' })).runId);
+    assert.deepEqual([failed.state, failed.healthy, failed.totalSteps, failed.failedSteps], ['error', false, 1, 1]);
+
+    const flow = saveFlow(define([c('/one')], [c('/slow')], [c('/three')]));
+    const paused = await runToPause(flow.id);
+    flows.controlFlow(flow.id, 'cancel');
+    const whilePaused = runs.getRun((await paused.done).runId);
+    assert.deepEqual([whilePaused.state, whilePaused.healthy, whilePaused.totalSteps], ['cancelled', false, 1]);
+
+    onSlowRequest = () => flows.controlFlow(flow.id, 'cancel');
+    const duringRequest = runs.getRun((await flows.runFlow(flow.id, { mode: 'all' })).runId);
+    assert.deepEqual([duringRequest.state, duringRequest.healthy, duringRequest.totalSteps], ['cancelled', false, 2]);
+});
+
+test('service: one active run per flow, with steps locked and extractions editable', async () => {
+    const c = collection('C');
+    const flow = saveFlow(define([c('/one')], [c('/{{late}}')]));
+    const { done } = await runToPause(flow.id);
+    await assert.rejects(flows.runFlow(flow.id, { mode: 'all' }), /already running/);
+
+    const reordered = structuredClone(flow.definition);
+    Object.assign(reordered, { start: 's2' });
+    reordered.steps.find((s: any) => s.id === 's2').next = 's1';
+    reordered.steps.find((s: any) => s.id === 's1').next = null;
+    assert.throws(() => flows.updateFlow({ ...flow, definition: reordered }), /while the flow is running/);
+
+    const edited = structuredClone(flow.definition);
+    edited.steps.find((s: any) => s.id === 's1').extract = [extraction(['n'], 'late')];
+    flows.updateFlow({ ...flow, definition: edited });
+    flows.controlFlow(flow.id, 'next');
+    assert.equal((await done).state, 'completed');
+    assert.deepEqual(lines(), ['GET /one', 'GET /1']);
+    assert.equal((await flows.runFlow(flow.id, { mode: 'all' })).state, 'completed');
+});
+
+test('service: deleting a flow deletes its runs, also while it is running', async () => {
+    const c = collection('C');
+    const kept = saveFlow(define([c('/one')]), 'kept');
+    await flows.runFlow(kept.id, { mode: 'all' });
+    const flow = saveFlow(define([c('/one')], [c('/two')]));
+    await flows.runFlow(flow.id, { mode: 'all' });
+    const { done } = await runToPause(flow.id);
+    await flows.deleteFlow(flow.id);
+    assert.equal((await done).state, 'cancelled');
+    assert.deepEqual(flows.getAllFlows().map((f: any) => f.name), ['kept']);
+    assert.deepEqual(select('SELECT target_id FROM runs'), [[kept.id]]);
+    assert.equal(select('SELECT COUNT(*) FROM run_steps')[0][0], 1);
+});
+
+test('service: a missing request rejects the run and the flow can run again later', async () => {
+    const flow = saveFlow(define(['gone']));
+    for (let i = 0; i < 2; i++) await assert.rejects(flows.runFlow(flow.id, { mode: 'all' }), /Step 1/);
+    assert.deepEqual(select('SELECT id FROM runs'), []);
+});
+
+test('service: a failed save still resolves the run without runId', async t => {
+    const logged: string[] = [];
+    t.mock.method(console, 'error', (...args: any[]) => { logged.push(args.join(' ')); });
+    const flow = saveFlow(define([collection('C')('/one')]));
+    const db: any = getTestDb();
+    const original = db.run;
+    db.run = function (sql: string, ...args: any[]) {
+        if (/INSERT INTO run_steps/.test(sql)) throw new Error('disk full');
+        return original.call(this, sql, ...args);
+    };
+    const result = await flows.runFlow(flow.id, { mode: 'all' });
+    assert.deepEqual([result.state, 'runId' in result, logged.length], ['completed', false, 1]);
+});
+
+test('ipc: flow channels work end to end', async () => {
+    registerFlowHandlers();
+    const invoke = (channel: string, ...args: any[]) => ipcHandlers[IPC_CHANNELS[channel]]({}, ...args);
+    const flow = await invoke('FLOWS_CREATE', 'Via IPC');
+    await invoke('FLOWS_UPDATE', { ...flow, definition: define([collection('C')('/one')]) });
+    assert.equal((await invoke('FLOWS_RUN', flow.id, { mode: 'all' })).state, 'completed');
+    await invoke('FLOWS_CONTROL', flow.id, 'cancel'); // no active run: nothing happens
+    await invoke('FLOWS_DELETE', flow.id);
+    assert.deepEqual(await invoke('FLOWS_GET_ALL'), []);
 });
