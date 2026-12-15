@@ -119,22 +119,9 @@ npx electron-builder --mac --win
 The output files will be located in `apps/desktop/dist/`.
 
 ## 🏷️ Versioning & Releases
-We use custom release scripts to automatically bump versions, create git tags, and push to the repository. These commands are available in the root `package.json`:
+Every merge into `main` publishes a release automatically: GitHub Actions runs the tests, bumps the **minor** version of the latest `v*` tag (e.g., `v0.1.0` -> `v0.2.0`), builds the macOS, Windows and Linux installers and attaches them to a new GitHub Release.
 
-To release a new **Patch** version (e.g., `0.1.0` -> `0.1.1`):
-```bash
-npm run release:patch
-```
-
-To release a new **Minor** version (e.g., `0.1.0` -> `0.2.0`):
-```bash
-npm run release:minor
-```
-
-To release a new **Major** version (e.g., `0.1.0` -> `1.0.0`):
-```bash
-npm run release:major
-```
+The git tag is the source of truth, so the `version` in `package.json` is not updated after each release. To publish a specific version (such as a new **Major**), set `version` in `apps/desktop/package.json` to a value higher than the latest tag and merge it.
 
 ## 🤝 Contributing
 We welcome contributions from the community! To get started:
