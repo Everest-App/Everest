@@ -1,7 +1,8 @@
-import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
+import type { AxiosRequestConfig } from 'axios';
 import { RequestConfig, ResponseData, CookieJar } from '@everest/core';
 import { buildFinalUrl } from '../utils/url-builder';
 import { applyAuth } from '../services/auth-service';
+import { httpClient } from '../utils/http-client';
 import * as http from 'http';
 import * as https from 'https';
 
@@ -149,7 +150,7 @@ export class RequestExecutor {
         };
 
         try {
-            const axiosResponse = await axios.request(axiosConfig);
+            const axiosResponse = await httpClient.request(axiosConfig);
             endTime = performance.now();
             this.currentAbortController = null;
 

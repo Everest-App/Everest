@@ -142,6 +142,12 @@ test('OAuth2 token is sent as a bearer token', async () => {
     assert.equal(result.headers.authorization, 'Bearer tok');
 });
 
+test('requests identify as Everest unless the user sets a User-Agent', async () => {
+    assert.equal((await echo(request())).headers['user-agent'], 'Everest');
+    const headers = [{ id: 'h', key: 'user-agent', value: 'custom/1', enabled: true }];
+    assert.equal((await echo(request({ headers }))).headers['user-agent'], 'custom/1');
+});
+
 test('form-data is sent as multipart', async () => {
     const result = await echo(request({
         method: 'POST',

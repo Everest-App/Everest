@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { httpClient } from '../utils/http-client';
 import { GraphQLRequest, GraphQLResponse, GraphQLIntrospection, GraphQLSchemaField, KeyValuePair } from '@everest/core';
 
 const INTROSPECTION_QUERY = `
@@ -40,7 +40,7 @@ export async function sendGraphQL(req: GraphQLRequest): Promise<GraphQLResponse>
 
     const startTime = performance.now();
     try {
-        const response = await axios.post(req.url, {
+        const response = await httpClient.post(req.url, {
             query: req.query,
             variables,
             operationName: req.operationName || undefined,
@@ -76,7 +76,7 @@ export async function introspectGraphQL(url: string, headers: KeyValuePair[]): P
         if (h.enabled && h.key) headerMap[h.key] = h.value;
     }
 
-    const response = await axios.post(url, { query: INTROSPECTION_QUERY }, {
+    const response = await httpClient.post(url, { query: INTROSPECTION_QUERY }, {
         headers: headerMap,
         timeout: 15000,
     });

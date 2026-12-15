@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { httpClient } from '../utils/http-client';
 import { AuthConfig } from '@everest/core';
 
 /**
@@ -72,7 +72,7 @@ export async function fetchOAuth2Token(auth: AuthConfig): Promise<string> {
         params.append('scope', scope);
     }
 
-    const response = await axios.post(accessTokenUrl, params.toString(), {
+    const response = await httpClient.post(accessTokenUrl, params.toString(), {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
 
