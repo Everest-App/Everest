@@ -1,15 +1,18 @@
 import { randomUUID as uuidv4 } from 'crypto';
 import { getDb, markDirty } from '../storage/database';
 import {
-    Flow, FlowCommand, FlowDefinition, FlowExtraction, FlowRunOptions, FlowRunResult, FlowRunStatus, FlowStep, FlowStepResult,
+    AcceptBaselineResult, Flow, FlowCommand, FlowComparison, FlowDefinition, FlowExtraction, FlowRunOptions, FlowRunResult, FlowRunStatus, FlowStep, FlowStepResult,
 } from '@everest/core';
 import { CollectionVariableManager } from '../runtime/collection-variable-manager';
 import { EnvironmentManager } from '../runtime/environment-manager';
 import { ExtractedValue, FlowOutcome, FlowRunner, orderSteps } from '../runtime/flow-runner';
 import { collectSecrets, credentialVariables } from '../utils/redact';
+import { compareStep } from '../utils/response-diff';
 import { getCollectionById, getItemWithAncestors } from './collection-service';
 import { getGlobalScope } from './environment-service';
-import { deleteRuns, getSecretValues, isStepHealthy, RunStepInput, saveRun } from './run-service';
+import {
+    deleteRuns, getBaselineRunId, getRun, getSecretValues, isStepHealthy, RunStepInput, saveRun, setBaseline,
+} from './run-service';
 
 export type FlowUpdate = Pick<Flow, 'id' | 'name' | 'definition'>;
 
@@ -45,7 +48,7 @@ export function createFlow(name: string): Flow {
     return flow;
 }
 
-/** Save name and definition. During a run only the name and the extractions can change. */
+/** Save name and definition. During a run only the name, the extractions and the ignored paths can change. */
 export function updateFlow(update: FlowUpdate): Flow {
     const current = getFlow(update.id);
     const flow: Flow = {
@@ -66,7 +69,7 @@ export function updateFlow(update: FlowUpdate): Flow {
     return flow;
 }
 
-/** Delete a flow with its runs. An active run is cancelled first, so it cannot be saved afterwards. */
+/** Delete a flow with its runs and baselines. An active run is cancelled first, so it cannot be saved afterwards. */
 export async function deleteFlow(id: string): Promise<void> {
     const run = active.get(id);
     if (run) {
@@ -118,7 +121,16 @@ function validateStep(step: FlowStep): FlowStep {
     if (!step || typeof step.id !== 'string' || !step.id || typeof step.itemId !== 'string') throw new Error('Invalid step in the flow');
     const extract = (step.extract ?? []).map(validateExtraction);
     if (new Set(extract.map(e => e.id)).size !== extract.length) throw new Error(`Duplicate extraction ID in step ${step.id}`);
-    return { id: step.id, itemId: step.itemId, next: step.next ?? null, extract };
+    const ignore = validateIgnore(step.ignore ?? [], step.id);
+    return { id: step.id, itemId: step.itemId, next: step.next ?? null, extract, ...(ignore.length > 0 && { ignore }) };
+}
+
+/** Check ignored response paths and drop duplicates. An empty path covers the whole body. */
+function validateIgnore(ignore: (string | null)[][], stepId: string): (string | null)[][] {
+    const valid = Array.isArray(ignore)
+        && ignore.every(path => Array.isArray(path) && path.every(part => part === null || typeof part === 'string'));
+    if (!valid) throw new Error(`Invalid ignored path in step ${stepId}`);
+    return [...new Map(ignore.map(path => [JSON.stringify(path), [...path]])).values()];
 }
 
 function validateExtraction({ id, variable, source, path, secret }: FlowExtraction): FlowExtraction {
@@ -192,6 +204,12 @@ export async function runFlow(flowId: string, options: FlowRunOptions, events: F
         } catch (error: any) {
             console.error('[Flow] Failed to save run:', error.message);
         }
+        try {
+            // The first healthy run; later ones change nothing, so a changed API stays visible
+            if (result.runId) setBaseline(result.runId, false);
+        } catch (error: any) {
+            console.error('[Flow] Failed to set baseline:', error.message);
+        }
         return result;
     };
 
@@ -214,6 +232,39 @@ export function controlFlow(flowId: string, command: FlowCommand): void {
     if (command === 'next') runner?.next();
     else if (command === 'runRest') runner?.runRest();
     else if (command === 'cancel') runner?.cancel();
+}
+
+// ─── Baseline ────────────────────────────────────────────────────
+
+/** Compare a saved run with the baseline of its environment, using the steps and ignored paths the flow has now. */
+export function compareWithBaseline(flowId: string, runId?: string): FlowComparison {
+    const run = runId ? getRun(runId) : null;
+    if (run?.targetType !== 'flow' || run.targetId !== flowId) return { state: 'run-not-saved', canAccept: false, steps: [] };
+
+    const baselineId = getBaselineRunId(flowId, run.environmentId);
+    if (baselineId === run.id) return { state: 'is-baseline', canAccept: false, steps: [] };
+    const baseline = baselineId && getRun(baselineId);
+    if (!baseline) return { state: baselineId ? 'baseline-missing' : 'no-baseline', canAccept: run.healthy, steps: [] };
+
+    return {
+        state: 'compared',
+        baseline: { runId: baseline.id, startedAt: baseline.startedAt },
+        canAccept: run.healthy,
+        steps: orderSteps(getFlow(flowId).definition).map(({ id, ignore }) => ({
+            stepId: id,
+            ...compareStep(baseline.steps.find(s => s.stepId === id), run.steps.find(s => s.stepId === id), ignore),
+        })),
+    };
+}
+
+/** Make a run the baseline of its flow and environment. Only a saved, healthy run of this flow is accepted. */
+export function acceptBaseline(flowId: string, runId?: string): AcceptBaselineResult {
+    const run = runId ? getRun(runId) : null;
+    if (!run) return { accepted: false, reason: 'run-not-saved' };
+    if (run.targetType !== 'flow' || run.targetId !== flowId) return { accepted: false, reason: 'other-flow' };
+    if (!run.healthy) return { accepted: false, reason: 'not-healthy' };
+    setBaseline(run.id, true);
+    return { accepted: true };
 }
 
 function toRunSteps(outcome: FlowOutcome): RunStepInput[] {

@@ -1,24 +1,29 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FlowExtraction, FlowStep, FlowStepResult, RequestConfig } from '@everest/core';
+import { FlowComparison, FlowExtraction, FlowStep, FlowStepResult, RequestConfig } from '@everest/core';
 import { extractValue } from '../../../main/runtime/flow-extract';
 import { useTranslation } from '../../i18n/useTranslation';
 import { SFIcon } from '../common/SFIcon';
 import { JsonTreeViewer } from '../response/JsonTreeViewer';
 import { ExtractionForm, Picked } from './ExtractionForm';
+import { StepChanges } from './StepChanges';
 import { formatPath, isSecretExtraction, parseForDisplay } from './flow-utils';
 
-type DetailTab = 'response' | 'request' | 'tests' | 'console';
+type DetailTab = 'response' | 'changes' | 'request' | 'tests' | 'console';
 
 interface FlowStepDetailProps {
     step: FlowStep;
     title: string;
     result?: FlowStepResult;
+    comparison?: FlowComparison;
     requests: RequestConfig[];
     takenNames: Set<string>;
     onExtractionsChange: (extract: FlowExtraction[]) => void;
+    onIgnoreChange: (ignore: NonNullable<FlowStep['ignore']>) => void;
 }
 
-export function FlowStepDetail({ step, title, result, requests, takenNames, onExtractionsChange }: FlowStepDetailProps) {
+export function FlowStepDetail({
+    step, title, result, comparison, requests, takenNames, onExtractionsChange, onIgnoreChange,
+}: FlowStepDetailProps) {
     const { t } = useTranslation();
     const [tab, setTab] = useState<DetailTab>('response');
     const [picked, setPicked] = useState<{ value: Picked; key: number } | null>(null);
@@ -31,6 +36,7 @@ export function FlowStepDetail({ step, title, result, requests, takenNames, onEx
 
     const tests = result?.testResults ?? [];
     const consoleOutput = result?.consoleOutput ?? [];
+    const changeCount = comparison?.steps.find(s => s.stepId === step.id)?.changes.filter(c => c.level !== 'expected').length ?? 0;
 
     return (
         <div className="flow-detail">
@@ -52,10 +58,11 @@ export function FlowStepDetail({ step, title, result, requests, takenNames, onEx
             </section>
 
             <div className="runner-detail-tabs" role="tablist">
-                {(['response', 'request', 'tests', 'console'] as const).map(name => (
+                {(['response', 'changes', 'request', 'tests', 'console'] as const).map(name => (
                     <button key={name} role="tab" aria-selected={tab === name} className={`runner-detail-tab ${tab === name ? 'active' : ''}`}
                         onClick={() => setTab(name)}>
                         {t(`flows.tabs.${name}`)}
+                        {name === 'changes' && changeCount > 0 && <span className="runner-detail-tab-badge neutral">{changeCount}</span>}
                         {name === 'tests' && tests.length > 0 && (
                             <span className={`runner-detail-tab-badge ${tests.every(a => a.passed) ? 'pass' : 'fail'}`}>
                                 {tests.filter(a => a.passed).length}/{tests.length}
@@ -70,6 +77,7 @@ export function FlowStepDetail({ step, title, result, requests, takenNames, onEx
                 {tab === 'response' && (response
                     ? <ResponseView response={response} onPickBody={pickFromBody} onPickHeader={name => pick({ source: 'header', path: [name] })} />
                     : <div className="flow-hint">{t('flows.noResponse')}</div>)}
+                {tab === 'changes' && <StepChanges step={step} comparison={comparison} onIgnoreChange={onIgnoreChange} />}
                 {tab === 'request' && (result?.request
                     ? <RequestView request={result.request} />
                     : <div className="flow-hint">{t('flows.noRequest')}</div>)}

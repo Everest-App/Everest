@@ -186,11 +186,29 @@ export function getLastHealthyRun(targetType: RunTargetType, targetId: string, e
     return run ? withSteps(run) : null;
 }
 
-/** Delete the runs of one target in all environments. */
+/** The baseline run ID of a flow in one environment, if there is one. The run itself can be missing. */
+export function getBaselineRunId(flowId: string, environmentId: string | null): string | null {
+    const result = getDb().exec(
+        'SELECT run_id FROM flow_baselines WHERE flow_id = ? AND environment_id = ?', [flowId, environmentId ?? '']);
+    return (result[0]?.values[0]?.[0] as string) ?? null;
+}
+
+/** Make a healthy flow run the baseline of its flow and environment. Without `replace`, an existing baseline stays. */
+export function setBaseline(runId: string, replace: boolean): void {
+    getDb().run(
+        `INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO flow_baselines (flow_id, environment_id, run_id, accepted_at)
+         SELECT target_id, COALESCE(environment_id, ''), id, ? FROM runs WHERE id = ? AND target_type = 'flow' AND healthy = 1`,
+        [Date.now(), runId]
+    );
+    markDirty();
+}
+
+/** Delete the runs of one target in all environments, and the baselines of a flow. */
 export function deleteRuns(targetType: RunTargetType, targetId: string): void {
     const db = getDb();
     db.run('DELETE FROM run_steps WHERE run_id IN (SELECT id FROM runs WHERE target_type = ? AND target_id = ?)', [targetType, targetId]);
     db.run('DELETE FROM runs WHERE target_type = ? AND target_id = ?', [targetType, targetId]);
+    if (targetType === 'flow') db.run('DELETE FROM flow_baselines WHERE flow_id = ?', [targetId]);
     markDirty();
 }
 
@@ -198,6 +216,7 @@ export function deleteAllRuns(): void {
     const db = getDb();
     db.run('DELETE FROM run_steps');
     db.run('DELETE FROM runs');
+    db.run('DELETE FROM flow_baselines');
     markDirty();
 }
 
@@ -227,7 +246,7 @@ function toStepRow(step: RunStepInput, redactor: Redactor): any[] {
     ];
 }
 
-/** Keep the newest runs of one target and environment, plus the newest healthy one whatever its age. */
+/** Keep the newest runs of one target and environment, plus the newest healthy one and the baseline whatever their age. */
 function applyRetention(targetType: RunTargetType, targetId: string, environmentId: string | null): void {
     const db = getDb();
     const group = [targetType, targetId, environmentId];
@@ -235,7 +254,8 @@ function applyRetention(targetType: RunTargetType, targetId: string, environment
     const expired = db.exec(
         `SELECT id FROM runs WHERE ${inGroup}
             AND id NOT IN (SELECT id FROM runs WHERE ${inGroup} ORDER BY started_at DESC, rowid DESC LIMIT ?)
-            AND id NOT IN (SELECT id FROM runs WHERE ${inGroup} AND healthy = 1 ORDER BY started_at DESC, rowid DESC LIMIT 1)`,
+            AND id NOT IN (SELECT id FROM runs WHERE ${inGroup} AND healthy = 1 ORDER BY started_at DESC, rowid DESC LIMIT 1)
+            AND id NOT IN (SELECT run_id FROM flow_baselines)`,
         [...group, ...group, MAX_RUNS_PER_TARGET, ...group]
     );
     for (const [id] of expired[0]?.values ?? []) {

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
-import { CollectionItem, Flow, FlowCommand, FlowDefinition, FlowRunMode, FlowRunStatus, FlowStepResult, RequestConfig, RunnerState } from '@everest/core';
+import { CollectionItem, Flow, FlowCommand, FlowComparison, FlowDefinition, FlowRunMode, FlowRunStatus, FlowStepResult, RequestConfig, RunnerState } from '@everest/core';
 import { useEnvironmentStore } from './environment-store';
 import { useRunnerStore } from './runner-store';
 import { useTabStore } from './tab-store';
@@ -10,6 +10,10 @@ export interface FlowRunView {
     state: RunnerState;
     /** By step ID; a step that has not started has no entry */
     results: Record<string, FlowStepResult>;
+    /** Set when the run has ended and was saved */
+    runId?: string;
+    /** Set when the run has ended; made from stored, redacted runs only */
+    comparison?: FlowComparison;
 }
 
 interface FlowStore {
@@ -37,6 +41,9 @@ interface FlowStore {
     runFlow: (id: string, mode: FlowRunMode) => Promise<void>;
     controlFlow: (id: string, command: FlowCommand) => Promise<void>;
     setEnvironment: (id: string, environmentId: string | null) => void;
+    /** Compare the ended run of a flow with its baseline again. */
+    loadComparison: (id: string) => Promise<void>;
+    acceptBaseline: (id: string) => Promise<void>;
     clearError: () => void;
 }
 
@@ -102,7 +109,11 @@ export const useFlowStore = create<FlowStore>((set, get) => {
         },
 
         renameFlow: (id, name) => save(id, { name }),
-        updateDefinition: (id, definition) => save(id, { definition }),
+        updateDefinition: async (id, definition) => {
+            await save(id, { definition });
+            // Steps and ignored paths are part of the comparison
+            if (get().runs[id]?.comparison) await get().loadComparison(id);
+        },
 
         deleteFlow: async (id) => {
             try {
@@ -150,7 +161,7 @@ export const useFlowStore = create<FlowStore>((set, get) => {
                 const { state, steps } = await window.api.runFlow(id, { mode, environmentId });
                 // The flow can be deleted while it runs
                 if (get().flows.some(f => f.id === id)) {
-                    setRun(id, () => ({ state, results: Object.fromEntries(steps.map(s => [s.stepId, s])) }));
+                    setRun(id, run => ({ ...run, state, results: Object.fromEntries(steps.map(s => [s.stepId, s])) }));
                 }
             } catch (error) {
                 const message = messageOf(error);
@@ -171,6 +182,29 @@ export const useFlowStore = create<FlowStore>((set, get) => {
         setEnvironment: (id, environmentId) =>
             set(state => ({ environmentIds: { ...state.environmentIds, [id]: environmentId } })),
 
+        loadComparison: async (id) => {
+            const run = get().runs[id];
+            if (!run || isActive(run)) return;
+            try {
+                const comparison = await window.api.compareFlowRun(id, run.runId);
+                // The flow can be deleted or started again in the meantime
+                const current = get().runs[id];
+                if (current && !isActive(current) && current.runId === run.runId) setRun(id, r => ({ ...r, comparison }));
+            } catch (error) {
+                set({ error: messageOf(error) });
+            }
+        },
+
+        acceptBaseline: async (id) => {
+            try {
+                await window.api.acceptFlowBaseline(id, get().runs[id]?.runId);
+            } catch (error) {
+                set({ error: messageOf(error) });
+            }
+            // Also shows why a run was refused, such as one deleted with the history
+            await get().loadComparison(id);
+        },
+
         clearError: () => set({ error: null }),
     };
 });
@@ -183,7 +217,10 @@ export function subscribeToFlowEvents(): () => void {
         }));
     window.api.onFlowStepResult(({ flowId, result }) =>
         update(flowId, run => ({ ...run, results: { ...run.results, [result.stepId]: result } })));
-    window.api.onFlowState(({ flowId, state }: FlowRunStatus) => update(flowId, run => ({ ...run, state })));
+    window.api.onFlowState(({ flowId, state, runId }: FlowRunStatus) => {
+        update(flowId, run => ({ ...run, state, runId }));
+        useFlowStore.getState().loadComparison(flowId);
+    });
     return () => {
         window.api.removeFlowStepResultListener();
         window.api.removeFlowStateListener();

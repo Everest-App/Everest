@@ -6,11 +6,13 @@ import { useEnvironmentStore } from '../../store/environment-store';
 import { environmentOf, isActive, useFlowStore } from '../../store/flow-store';
 import { SFIcon } from '../common/SFIcon';
 import { AddStepModal } from './AddStepModal';
+import { BaselineBar } from './BaselineBar';
 import {
-    addStep, enabledNames, indexRequests, moveStep, nextStep, orderedSteps, removeStep, setExtractions, usedVariables,
+    addStep, enabledNames, indexRequests, moveStep, nextStep, orderedSteps, removeStep, setExtractions, setIgnoredPaths, usedVariables,
 } from './flow-utils';
 import { FlowStepDetail } from './FlowStepDetail';
 import { MethodLabel } from './MethodLabel';
+import { ChangedBadge } from './StepChanges';
 
 const BADGE: Record<string, string> = { completed: 'all-passed', error: 'has-failures', cancelled: 'cancelled', running: 'running', paused: 'cancelled' };
 
@@ -18,7 +20,7 @@ export function FlowPanel({ flow }: { flow: Flow }) {
     const { t } = useTranslation();
     const { collections, fetchCollections } = useCollectionStore();
     const { environments, activeEnvironmentId, globalVariables, fetchEnvironments, fetchGlobalVariables } = useEnvironmentStore();
-    const { runs, environmentIds, error, closeFlow, editRequest, updateDefinition, runFlow, controlFlow, setEnvironment } = useFlowStore();
+    const { runs, environmentIds, error, closeFlow, editRequest, updateDefinition, runFlow, controlFlow, setEnvironment, acceptBaseline } = useFlowStore();
     const environmentId = environmentOf(flow.id, { environmentIds }, { environments, activeEnvironmentId });
 
     // Requests are only known to be missing once the collections are loaded
@@ -36,6 +38,8 @@ export function FlowPanel({ flow }: { flow: Flow }) {
 
     const run = runs[flow.id];
     const active = isActive(run);
+    const comparison = active ? undefined : run?.comparison;
+    const comparisonOf = (stepId: string) => comparison?.steps.find(s => s.stepId === stepId);
     const { definition } = flow;
     const steps = useMemo(() => orderedSteps(definition), [definition]);
     const index = useMemo(() => indexRequests(collections), [collections]);
@@ -139,10 +143,14 @@ export function FlowPanel({ flow }: { flow: Flow }) {
                 </div>
             </div>
 
+            {comparison && (
+                <BaselineBar comparison={comparison} onAccept={() => acceptBaseline(flow.id)}
+                    changedSteps={steps.flatMap((s, i) => (comparisonOf(s.id)?.status === 'changed' ? [`${i + 1}. ${nameOf(s)}`] : []))} />
+            )}
             {error && <div className="runner-result-error" role="alert">{error}</div>}
             {missing && <div className="flow-warning error">{t('flows.missingHint')}</div>}
 
-            <div className="flow-body">
+            <div className="flow-panes"><div className="flow-body">
                 <div className="flow-steps" onDragOver={e => { if (draggedId) e.preventDefault(); }} onDrop={drop}>
                     {steps.length === 0 && <div className="flow-hint">{t('flows.noSteps')}</div>}
                     <ol className="flow-step-list">
@@ -170,7 +178,10 @@ export function FlowPanel({ flow }: { flow: Flow }) {
                                             </span>
                                             <span className="flow-step-collection flow-ellipsis">{entry?.collection.name}</span>
                                         </span>
-                                        <span className={`flow-state ${state}`}>{t(`flows.stepState.${state}`)}</span>
+                                        <span className="flow-step-states">
+                                            <span className={`flow-state ${state}`}>{t(`flows.stepState.${state}`)}</span>
+                                            <ChangedBadge comparison={comparisonOf(step.id)} />
+                                        </span>
                                     </button>
                                     <span className="flow-step-actions">
                                         {entry && (
@@ -196,10 +207,11 @@ export function FlowPanel({ flow }: { flow: Flow }) {
 
                 {selected && (
                     <FlowStepDetail key={selected.id} step={selected} title={`${steps.indexOf(selected) + 1}. ${nameOf(selected)}`}
-                        result={run?.results[selected.id]} requests={requests} takenNames={takenNames()}
-                        onExtractionsChange={extract => update(setExtractions(definition, selected.id, extract))} />
+                        result={run?.results[selected.id]} comparison={comparison} requests={requests} takenNames={takenNames()}
+                        onExtractionsChange={extract => update(setExtractions(definition, selected.id, extract))}
+                        onIgnoreChange={ignore => update(setIgnoredPaths(definition, selected.id, ignore))} />
                 )}
-            </div>
+            </div></div>
 
             {adding && (
                 <AddStepModal requests={[...index.values()]} onClose={() => setAdding(false)}

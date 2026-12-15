@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { Collection, CollectionItem, FlowDefinition, FlowExtraction, FlowStep, FlowStepResult, RequestConfig, Variable } from '@everest/core';
+import { Collection, CollectionItem, FlowComparison, FlowDefinition, FlowExtraction, FlowStep, FlowStepResult, RequestConfig, Variable } from '@everest/core';
 // Pure modules of the main process, shared so that the UI and the stored runs agree
 import { credentialVariables, isSensitiveHeader, isSensitiveKey } from '../../../main/utils/redact';
 import { flattenItems } from '../../utils/search-utils';
@@ -48,6 +48,11 @@ export function moveStep(definition: FlowDefinition, stepId: string, index: numb
 
 export function setExtractions(definition: FlowDefinition, stepId: string, extract: FlowExtraction[]): FlowDefinition {
     return { ...definition, steps: definition.steps.map(s => (s.id === stepId ? { ...s, extract } : s)) };
+}
+
+export function setIgnoredPaths(definition: FlowDefinition, stepId: string, ignore: NonNullable<FlowStep['ignore']>): FlowDefinition {
+    const unique = [...new Map(ignore.map(path => [JSON.stringify(path), path])).values()];
+    return { ...definition, steps: definition.steps.map(s => (s.id === stepId ? { ...s, ignore: unique } : s)) };
 }
 
 /** The step that Next sends. */
@@ -123,9 +128,38 @@ export function parseForDisplay(body: string): { isJson: boolean; value?: any } 
 
 export function formatPath({ source, path }: Pick<FlowExtraction, 'source' | 'path'>): string {
     if (source === 'header') return String(path[0]);
+    return joinPath(path) || '$';
+}
+
+/** Path of a change, where [*] is any array element. Empty for the whole body. */
+export const formatChangePath = (path: (string | null)[]): string => joinPath(path);
+
+function joinPath(path: (string | number | null)[]): string {
     return path.map((p, i) => {
+        if (p === null) return '[*]';
         if (typeof p === 'number') return `[${p}]`;
         if (!/^[A-Za-z_$][\w$-]*$/.test(p)) return `[${JSON.stringify(p)}]`;
         return i === 0 ? p : `.${p}`;
-    }).join('') || '$';
+    }).join('');
+}
+
+// ─── Baseline ────────────────────────────────────────────────────
+
+/** Text key and values of the line that summarizes a comparison. */
+export function describeComparison({ state, baseline, steps }: FlowComparison): [key: string, values?: Record<string, string | number>] {
+    if (state !== 'compared' || !baseline) return [`flows.baseline.${state}`];
+    const date = formatDate(baseline.startedAt);
+    const total = steps.length;
+    const changed = steps.filter(s => s.status === 'changed').length;
+    if (changed > 0) return ['flows.baseline.changed', { changed, total, date }];
+    const compared = steps.filter(s => s.status === 'same').length;
+    return compared === total ? ['flows.baseline.same', { date }] : ['flows.baseline.samePartly', { compared, total, date }];
+}
+
+/** Such as "12 Dec 14:30", with the year when it is not the current one. */
+function formatDate(timestamp: number): string {
+    const date = new Date(timestamp);
+    const year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+    const day = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year });
+    return `${day} ${date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
 }
