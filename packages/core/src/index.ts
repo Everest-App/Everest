@@ -9,6 +9,8 @@ export type {
   ImportFormat, ExportFormat, ImportResult,
   ScriptContext, TestAssertion, ScriptResult, SendRequestResult,
   RunnerConfig, RunnerItemResult, RunnerResult,
+  FlowExtraction, FlowStep, FlowDefinition, Flow, FlowStepState, FlowRunMode, FlowCommand,
+  FlowRunOptions, FlowStepResult, FlowRunStatus, FlowRunResult,
   MoveItemRequest, SaveToFolderMetadata,
   GraphQLRequest, GraphQLResponse, GraphQLSchemaField, GraphQLIntrospection,
   WebSocketMessage, WebSocketConfig, SSEEvent, SSEConfig,

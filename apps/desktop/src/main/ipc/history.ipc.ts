@@ -6,6 +6,7 @@ import {
     deleteHistoryEntry,
     clearAllHistory,
 } from '../services/history-service';
+import { deleteAllRuns } from '../services/run-service';
 
 export function registerHistoryHandlers(): void {
     ipcMain.handle(IPC_CHANNELS.HISTORY_GET_ALL, async () => {
@@ -22,5 +23,7 @@ export function registerHistoryHandlers(): void {
 
     ipcMain.handle(IPC_CHANNELS.HISTORY_CLEAR, async () => {
         clearAllHistory();
+        // Stored runs have no UI of their own yet
+        deleteAllRuns();
     });
 }

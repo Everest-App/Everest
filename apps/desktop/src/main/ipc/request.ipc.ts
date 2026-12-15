@@ -2,7 +2,8 @@ import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '@everest/core';
 import { RequestConfig, RuntimeScriptResult, ScriptResult, SendRequestResult } from '@everest/core';
 import { saveToHistory } from '../services/history-service';
-import { getItemWithAncestors } from '../services/collection-service';
+import { getSecretValues } from '../services/run-service';
+import { getCollectionById, getItemWithAncestors } from '../services/collection-service';
 import { getGlobalScope } from '../services/environment-service';
 import { RuntimeEngine } from '../runtime/runtime-engine';
 import { RequestExecutor } from '../runtime/request-executor';
@@ -44,6 +45,10 @@ export function registerRequestHandlers(): void {
                 }
             }
 
+            const collectionVariables = () => (collectionId ? getCollectionById(collectionId)?.variables : undefined);
+            // Scripts can change secret variables, so the values from before the request count too
+            const initialSecrets = getSecretValues(environmentId, collectionVariables());
+
             // Setup the Runtime engine — inject the shared executor so cancel works
             const envManager = new EnvironmentManager(environmentId || null, true);
             const colManager = new CollectionVariableManager(collectionId || '', true);
@@ -74,7 +79,16 @@ export function registerRequestHandlers(): void {
                 throw new Error((result.error || 'No response received').replace(/^Error: /, ''));
             }
 
-            saveToHistory(result.request, result.response);
+            try {
+                saveToHistory(result.request, result.response, {
+                    original: config,
+                    secretValues: [...initialSecrets, ...getSecretValues(environmentId, collectionVariables(), [result])],
+                    collectionItemId,
+                });
+            } catch (error: any) {
+                // The request itself succeeded, so the caller still gets its response
+                console.error('[IPC] Failed to save history:', error.message);
+            }
 
             return {
                 response: result.response,

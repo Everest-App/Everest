@@ -5,6 +5,7 @@ import { registerCollectionHandlers } from './collection.ipc';
 import { registerEnvironmentHandlers } from './environment.ipc';
 import { registerImportExportHandlers } from './import-export.ipc';
 import { registerScriptAndRunnerHandlers } from './script-runner.ipc';
+import { registerFlowHandlers } from './flow.ipc';
 import { registerProtocolHandlers } from './protocol.ipc';
 import { registerMockHandlers } from './mock.ipc';
 
@@ -16,6 +17,7 @@ export function registerAllIpcHandlers(): void {
     registerEnvironmentHandlers();
     registerImportExportHandlers();
     registerScriptAndRunnerHandlers();
+    registerFlowHandlers();
     registerProtocolHandlers();
     registerMockHandlers();
 }

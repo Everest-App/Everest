@@ -72,6 +72,8 @@ export interface HistoryEntry {
     timestamp: number;
     request: RequestConfig;
     response: ResponseData;
+    /** Collection item the request was sent from */
+    collectionItemId?: string;
 }
 
 // ─── Code Generation ─────────────────────────────────────────────
@@ -236,6 +238,71 @@ export interface RunnerResult {
     startedAt: number;
     completedAt: number;
     aborted?: boolean; // true if user cancelled mid-run
+    runId?: string; // stored run; absent when it could not be saved
+}
+
+// ─── Flows ───────────────────────────────────────────────────────
+export interface FlowExtraction {
+    id: string;
+    variable: string;
+    source: 'body' | 'header';
+    path: (string | number)[]; // header: one element, the header name
+    secret?: boolean; // redact the value in stored runs; absent means false
+}
+
+export interface FlowStep {
+    id: string; // unique in the flow; the same request may appear twice
+    itemId: string; // reference to collection_items.id, never a copy
+    next: string | null; // the only source of order; array position has no meaning
+    extract: FlowExtraction[];
+}
+
+export interface FlowDefinition {
+    version: 1;
+    start: string | null;
+    steps: FlowStep[];
+}
+
+export interface Flow {
+    id: string;
+    name: string;
+    definition: FlowDefinition;
+    createdAt: number;
+    updatedAt: number;
+}
+
+export type FlowStepState = 'idle' | 'running' | 'passed' | 'failed' | 'not-run';
+export type FlowRunMode = 'all' | 'step';
+export type FlowCommand = 'next' | 'runRest' | 'cancel';
+
+export interface FlowRunOptions {
+    mode: FlowRunMode;
+    environmentId?: string;
+}
+
+/** Live result of one step. Not redacted. */
+export interface FlowStepResult {
+    stepId: string;
+    itemId: string;
+    itemName: string;
+    state: FlowStepState;
+    request?: RequestConfig;
+    response?: ResponseData;
+    testResults: TestAssertion[];
+    consoleOutput: string[];
+    error?: string;
+    extracted: { extractionId: string; variable: string; value: string }[];
+    duration: number;
+}
+
+export interface FlowRunStatus {
+    flowId: string;
+    state: RunnerState; // 'error' when a step failed
+    runId?: string; // set when the run has ended and was saved
+}
+
+export interface FlowRunResult extends FlowRunStatus {
+    steps: FlowStepResult[]; // in flow order, including steps that did not run
 }
 
 // ─── Collection Management (Drag & Drop, Save-to-Folder) ─────────
@@ -430,6 +497,18 @@ export interface ElectronAPI {
     removeRunnerProgressListener: () => void;
     onRunnerItemResult: (callback: (item: RunnerItemResult) => void) => void;
     removeRunnerItemResultListener: () => void;
+    // Flows
+    getFlows: () => Promise<Flow[]>;
+    createFlow: (name: string) => Promise<Flow>;
+    updateFlow: (flow: Pick<Flow, 'id' | 'name' | 'definition'>) => Promise<Flow>;
+    deleteFlow: (id: string) => Promise<void>;
+    /** Resolves when the run ends; step mode waits for commands in between. */
+    runFlow: (flowId: string, options: FlowRunOptions) => Promise<FlowRunResult>;
+    controlFlow: (flowId: string, command: FlowCommand) => Promise<void>;
+    onFlowStepResult: (callback: (event: { flowId: string; result: FlowStepResult }) => void) => void;
+    removeFlowStepResultListener: () => void;
+    onFlowState: (callback: (status: FlowRunStatus) => void) => void;
+    removeFlowStateListener: () => void;
     // GraphQL
     sendGraphQL: (req: GraphQLRequest) => Promise<GraphQLResponse>;
     introspectGraphQL: (url: string, headers: KeyValuePair[]) => Promise<GraphQLIntrospection>;

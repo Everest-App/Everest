@@ -74,6 +74,17 @@ const api: ElectronAPI = {
   removeRunnerProgressListener: () => { ipcRenderer.removeAllListeners(IPC_CHANNELS.RUNNER_PROGRESS); },
   onRunnerItemResult: (cb) => { ipcRenderer.on(IPC_CHANNELS.RUNNER_ITEM_RESULT, (_e, item) => cb(item)); },
   removeRunnerItemResultListener: () => { ipcRenderer.removeAllListeners(IPC_CHANNELS.RUNNER_ITEM_RESULT); },
+  // Flows
+  getFlows: () => ipcRenderer.invoke(IPC_CHANNELS.FLOWS_GET_ALL),
+  createFlow: (name) => ipcRenderer.invoke(IPC_CHANNELS.FLOWS_CREATE, name),
+  updateFlow: (flow) => ipcRenderer.invoke(IPC_CHANNELS.FLOWS_UPDATE, flow),
+  deleteFlow: (id) => ipcRenderer.invoke(IPC_CHANNELS.FLOWS_DELETE, id),
+  runFlow: (flowId, options) => ipcRenderer.invoke(IPC_CHANNELS.FLOWS_RUN, flowId, options),
+  controlFlow: (flowId, command) => ipcRenderer.invoke(IPC_CHANNELS.FLOWS_CONTROL, flowId, command),
+  onFlowStepResult: (cb) => { ipcRenderer.on(IPC_CHANNELS.FLOWS_STEP_RESULT, (_e, event) => cb(event)); },
+  removeFlowStepResultListener: () => { ipcRenderer.removeAllListeners(IPC_CHANNELS.FLOWS_STEP_RESULT); },
+  onFlowState: (cb) => { ipcRenderer.on(IPC_CHANNELS.FLOWS_STATE, (_e, status) => cb(status)); },
+  removeFlowStateListener: () => { ipcRenderer.removeAllListeners(IPC_CHANNELS.FLOWS_STATE); },
   sendGraphQL: (req: GraphQLRequest): Promise<GraphQLResponse> =>
     ipcRenderer.invoke(IPC_CHANNELS.GRAPHQL_SEND, req),
   introspectGraphQL: (url: string, headers: KeyValuePair[]): Promise<GraphQLIntrospection> =>

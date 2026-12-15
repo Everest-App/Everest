@@ -1,22 +1,30 @@
 import React, { useState, useCallback, memo } from 'react';
+import { useTranslation } from '../../i18n/useTranslation';
 import { SFIcon } from '../common/SFIcon';
+
+type JsonPath = (string | number)[];
 
 interface JsonTreeViewerProps {
     data: any;
     initialDepth?: number;
+    /** Makes values clickable, except null. Segments are object keys or array indexes. */
+    onPick?: (path: JsonPath, value: any) => void;
 }
 
 /**
  * Collapsible JSON Tree Viewer with syntax highlighting.
  * Renders objects/arrays as expandable nodes with color-coded values.
  */
-export function JsonTreeViewer({ data, initialDepth = 2 }: JsonTreeViewerProps) {
+export function JsonTreeViewer({ data, initialDepth = 2, onPick }: JsonTreeViewerProps) {
     return (
         <div className="json-tree">
-            <JsonNode value={data} keyName={null} depth={0} initialDepth={initialDepth} isLast={true} />
+            <JsonNode value={data} keyName={null} depth={0} initialDepth={initialDepth} isLast={true}
+                onPick={onPick} path={onPick && ROOT} />
         </div>
     );
 }
+
+const ROOT: JsonPath = [];
 
 interface JsonNodeProps {
     keyName: string | null;
@@ -24,9 +32,12 @@ interface JsonNodeProps {
     depth: number;
     initialDepth: number;
     isLast: boolean;
+    onPick?: JsonTreeViewerProps['onPick'];
+    /** Set together with onPick */
+    path?: JsonPath;
 }
 
-const JsonNode = memo(function JsonNode({ keyName, value, depth, initialDepth, isLast }: JsonNodeProps) {
+const JsonNode = memo(function JsonNode({ keyName, value, depth, initialDepth, isLast, onPick, path }: JsonNodeProps) {
     const [expanded, setExpanded] = useState(depth < initialDepth);
 
     const toggle = useCallback(() => setExpanded(prev => !prev), []);
@@ -44,9 +55,13 @@ const JsonNode = memo(function JsonNode({ keyName, value, depth, initialDepth, i
                         <span className="json-colon">: </span>
                     </>
                 )}
-                <span className={`json-value json-${type}`}>
-                    {formatValue(value, type)}
-                </span>
+                {onPick && value !== null ? (
+                    <PickButton className={`json-value json-${type}`} onPick={() => onPick(path!, value)}>{formatValue(value, type)}</PickButton>
+                ) : (
+                    <span className={`json-value json-${type}`}>
+                        {formatValue(value, type)}
+                    </span>
+                )}
                 {!isLast && <span className="json-comma">,</span>}
             </div>
         );
@@ -98,6 +113,7 @@ const JsonNode = memo(function JsonNode({ keyName, value, depth, initialDepth, i
                         {!isLast && <span className="json-comma">,</span>}
                     </>
                 )}
+                {onPick && <PickButton className="json-pick-whole" onPick={() => onPick(path!, value)}>+</PickButton>}
             </div>
             {expanded && (
                 <>
@@ -109,6 +125,8 @@ const JsonNode = memo(function JsonNode({ keyName, value, depth, initialDepth, i
                             depth={depth + 1}
                             initialDepth={initialDepth}
                             isLast={i === entries.length - 1}
+                            onPick={onPick}
+                            path={path && [...path, isArray ? i : k]}
                         />
                     ))}
                     <div className="json-line" style={{ paddingLeft: indent }}>
@@ -120,6 +138,16 @@ const JsonNode = memo(function JsonNode({ keyName, value, depth, initialDepth, i
         </>
     );
 });
+
+function PickButton({ className, onPick, children }: { className: string; onPick: () => void; children: React.ReactNode }) {
+    const { t } = useTranslation();
+    return (
+        <button type="button" className={`json-pick ${className}`} title={t('flows.useValue')}
+            onClick={e => { e.stopPropagation(); onPick(); }}>
+            {children}
+        </button>
+    );
+}
 
 function getType(value: any): string {
     if (value === null) return 'null';

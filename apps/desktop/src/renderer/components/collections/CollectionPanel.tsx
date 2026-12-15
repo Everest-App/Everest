@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import { useTranslation } from '../../i18n/useTranslation';
 import { useCollectionStore } from '../../store/collection-store';
 import { useTabStore } from '../../store/tab-store';
+import { useFlowStore } from '../../store/flow-store';
 import { Collection, CollectionItem } from '@everest/core';
 import { v4 as uuidv4 } from 'uuid';
 import { useDebouncedValue } from '../../hooks/useSearch';
@@ -42,6 +43,7 @@ export function CollectionPanel({ onRunCollection, onRunFolder }: CollectionPane
         addItem, deleteItem, toggleFolder, renameItem, moveItem,
     } = useCollectionStore();
     const { loadRequest } = useTabStore();
+    const openRequest = useFlowStore(state => state.openRequest);
     const [newName, setNewName] = useState('');
     const [showCreate, setShowCreate] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -342,7 +344,8 @@ export function CollectionPanel({ onRunCollection, onRunFolder }: CollectionPane
                 key={item.id}
                 className={`collection-item request ${getDragClass(item.id)}`}
                 style={{ paddingInlineStart: 20 + depth * 16 }}
-                onClick={() => !isEditing && item.request && loadRequest(item.request, item.name, item.collectionId, item.id)}
+                onClick={() => !isEditing && item.request && openRequest(item.request, item.name, item.collectionId, item.id)}
+                // Also fires for the row buttons and the context menu, so it must not close the flow panel
                 onMouseUp={() => {
                     if (!isEditing && item.request && !dragDataRef.current) {
                         loadRequest(item.request, item.name, item.collectionId, item.id);
@@ -361,7 +364,7 @@ export function CollectionPanel({ onRunCollection, onRunFolder }: CollectionPane
                     style={{ color: METHOD_COLORS[item.request?.method || 'GET'], cursor: 'pointer' }}
                     onClick={(e) => {
                         e.stopPropagation();
-                        if (!isEditing && item.request) loadRequest(item.request, item.name, item.collectionId, item.id);
+                        if (!isEditing && item.request) openRequest(item.request, item.name, item.collectionId, item.id);
                     }}
                 >
                     {item.request?.method || 'GET'}
@@ -385,7 +388,7 @@ export function CollectionPanel({ onRunCollection, onRunFolder }: CollectionPane
                         style={{ cursor: 'pointer', flex: 1 }}
                         onClick={(e) => {
                             e.stopPropagation();
-                            if (!isEditing && item.request) loadRequest(item.request, item.name, item.collectionId, item.id);
+                            if (!isEditing && item.request) openRequest(item.request, item.name, item.collectionId, item.id);
                         }}
                         onDoubleClick={(e) => { e.stopPropagation(); startRename(item.id, item.name); }}
                     >
@@ -433,7 +436,7 @@ export function CollectionPanel({ onRunCollection, onRunFolder }: CollectionPane
                 key={item.id}
                 className="collection-item request"
                 style={{ paddingInlineStart: 20 + depth * 16 }}
-                onClick={() => item.request && loadRequest(item.request, item.name, item.collectionId, item.id)}
+                onClick={() => item.request && openRequest(item.request, item.name, item.collectionId, item.id)}
                 onMouseUp={() => {
                     if (item.request && !dragDataRef.current) {
                         loadRequest(item.request, item.name, item.collectionId, item.id);
@@ -445,7 +448,7 @@ export function CollectionPanel({ onRunCollection, onRunFolder }: CollectionPane
                     style={{ color: METHOD_COLORS[item.request?.method || 'GET'], cursor: 'pointer' }}
                     onClick={(e) => {
                         e.stopPropagation();
-                        if (item.request) loadRequest(item.request, item.name, item.collectionId, item.id);
+                        if (item.request) openRequest(item.request, item.name, item.collectionId, item.id);
                     }}
                 >
                     {item.request?.method || 'GET'}
@@ -453,7 +456,7 @@ export function CollectionPanel({ onRunCollection, onRunFolder }: CollectionPane
                 <div 
                     onClick={(e) => {
                         e.stopPropagation();
-                        if (item.request) loadRequest(item.request, item.name, item.collectionId, item.id);
+                        if (item.request) openRequest(item.request, item.name, item.collectionId, item.id);
                     }}
                     style={{ cursor: 'pointer', flex: 1, display: 'flex', alignItems: 'center' }}
                 >

@@ -6,8 +6,7 @@ import {
     RunnerStatus,
     RunnerState,
     RuntimeRunnerItemResult,
-    CookieJar,
-    Cookie
+    CookieJar
 } from '@everest/core';
 import { RuntimeEngine, ExecutionOptions } from './runtime-engine';
 import { RequestExecutor } from './request-executor';
@@ -16,6 +15,7 @@ import { EnvironmentManager } from './environment-manager';
 import { CollectionVariableManager } from './collection-variable-manager';
 import { IterationDataManager } from './iteration-data-manager';
 import { TestResultEngine } from './test-result-engine';
+import { createCookieJar } from './cookie-jar';
 import { getGlobalScope } from '../services/environment-service';
 
 export interface RunnerHooks {
@@ -73,7 +73,7 @@ export class CollectionRunner extends EventEmitter {
         this.executor = new RequestExecutor();
         this.engine = new RuntimeEngine(this.variableResolver, this.testResultEngine, this.executor);
         
-        this.cookieJar = this.createCookieJar();
+        this.cookieJar = createCookieJar();
         
         this.executionItems = this.flattenCollection(collection);
     }
@@ -259,35 +259,5 @@ export class CollectionRunner extends EventEmitter {
 
         traverse(collection.items);
         return flat;
-    }
-
-    private createCookieJar(): CookieJar {
-        const store: Record<string, Cookie[]> = {};
-        
-        return {
-            get: (url: string, name: string) => {
-                const domain = new URL(url).hostname;
-                return store[domain]?.find(c => c.name === name);
-            },
-            getAll: (url: string) => {
-                const domain = new URL(url).hostname;
-                return store[domain] || [];
-            },
-            set: (url: string, cookie: Cookie) => {
-                const domain = new URL(url).hostname;
-                if (!store[domain]) store[domain] = [];
-                const idx = store[domain].findIndex(c => c.name === cookie.name);
-                if (idx >= 0) store[domain][idx] = cookie;
-                else store[domain].push(cookie);
-            },
-            clear: (url: string, name?: string) => {
-                const domain = new URL(url).hostname;
-                if (name && store[domain]) {
-                    store[domain] = store[domain].filter(c => c.name !== name);
-                } else {
-                    delete store[domain];
-                }
-            }
-        };
     }
 }
